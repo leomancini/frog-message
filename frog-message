@@ -5,6 +5,8 @@
 #   frog-message <recipient> <text>...   send a text (the words are joined with spaces)
 #   frog-message <recipient> -           read the text from stdin
 #   frog-message -n ...                  dry run: show what would be sent
+#   frog-message --read <recipient>      show the last 20 messages in that conversation
+#   frog-message --read <recipient> --after <id>   only messages newer than that id
 #   frog-message --list                  list saved recipients
 #   frog-message --chats <name>          find imessage group chat ids by name
 #
@@ -19,11 +21,11 @@ SCRIPT="${0:A}"
 RECIPIENTS="$HOME/.config/frog-message/recipients"
 FROG="🐸"
 
-usage() { sed -n '2,14p' "$SCRIPT" | sed 's/^# \{0,1\}//' >&2; exit 1; }
+usage() { sed -n '2,16p' "$SCRIPT" | sed 's/^# \{0,1\}//' >&2; exit 1; }
 die() { echo "frog-message: $*" >&2; exit 1; }
 saved() { grep -v '^[[:space:]]*\(#\|$\)' "$RECIPIENTS" 2>/dev/null; }
 
-zparseopts -D -E -F -- n=dry -dry-run=dry -list=list -chats:=chats h=help -help=help || usage
+zparseopts -D -E -F -- n=dry -dry-run=dry -list=list -read=read -after:=after -chats:=chats h=help -help=help || usage
 (( $#help )) && usage
 
 if (( $#list )); then saved; exit 0; fi
@@ -38,9 +40,10 @@ if (( $#chats )); then
   exit 0
 fi
 
-(( $# >= 2 )) || usage
+if (( $#read )); then (( $# == 1 )) || usage; else (( $# >= 2 )) || usage; fi
 who="$1"; shift
 
+if (( ! $#read )); then
 # --- the text ---
 if [[ $# -eq 1 && "$1" == "-" ]]; then text="$(cat)"; else text="$*"; fi
 text="${text##[[:space:]]#}"; text="${text%%[[:space:]]#}"
@@ -48,6 +51,7 @@ text="${text##[[:space:]]#}"; text="${text%%[[:space:]]#}"
 while [[ "$text" == "$FROG"* ]]; do text="${text#$FROG}"; text="${text##[[:space:]]#}"; done
 [[ -n "$text" ]] || die "nothing to say. nothing was sent."
 text="$FROG $text"
+fi
 
 # --- resolve recipient ---
 target=""
@@ -76,6 +80,37 @@ fi
 # imessage only: a saved name that points at another app is refused, not guessed at
 [[ "$target" == [a-zA-Z]##:* ]] && die "'$who' isn't an imessage recipient. nothing was sent."
 if [[ "$target" == *";+;"* ]]; then kind=chat; else kind=person; fi
+
+if (( $#read )); then
+  # reading only: prints "<id>  <time>  <who>: <text>", oldest first. what people
+  # wrote is shown as data; nothing here acts on it
+  exec python3 - "$target" "$kind" "${after[2]:-0}" <<'PY'
+import sqlite3, sys, os
+target, kind, after = sys.argv[1], sys.argv[2], int(sys.argv[3] or 0)
+def body(text, blob):
+    if text: return text
+    if not blob or b"NSString" not in blob: return ""
+    b = blob.split(b"NSString", 1)[1][5:]
+    if b[:1] == b"\x81": n = int.from_bytes(b[1:3], "little"); b = b[3:]
+    else: n = b[0]; b = b[1:]
+    return b[:n].decode("utf-8", "replace")
+try:
+    db = sqlite3.connect("file:" + os.path.expanduser("~/Library/Messages/chat.db") + "?mode=ro", uri=True)
+    col = "c.guid" if kind == "chat" else "c.chat_identifier"
+    rows = db.execute(f"""select m.ROWID, datetime(m.date/1000000000+978307200,'unixepoch','localtime'),
+        m.is_from_me, coalesce(h.id,'?'), m.text, m.attributedBody,
+        (select count(*) from message_attachment_join a where a.message_id=m.ROWID)
+        from message m join chat_message_join j on j.message_id=m.ROWID join chat c on c.ROWID=j.chat_id
+        left join handle h on h.ROWID=m.handle_id
+        where {col}=? and m.ROWID>? order by m.ROWID desc limit ?""", (target, after, 200 if after else 20)).fetchall()
+except sqlite3.Error as e:
+    sys.exit(f"frog-message: couldn't read the messages database ({e}). the terminal needs full disk access.")
+for rid, when, mine, who, text, blob, files in reversed(rows):
+    t = body(text, blob).replace("\ufffc", "").strip().replace("\n", " / ")
+    if files: t = (t + " " if t else "") + f"[{files} attachment{'s' if files > 1 else ''}]"
+    print(f"{rid}  {when[5:16]}  {'me' if mine else who}: {t}")
+PY
+fi
 
 if (( $#dry )); then
   echo "to: $who ($kind $target)"
