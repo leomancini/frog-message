@@ -1,0 +1,98 @@
+#!/bin/zsh
+# frog-message — send a text from this mac over imessage (Messages.app).
+# every message goes out with 🐸 in front of it.
+#
+#   frog-message <recipient> <text>...   send a text (the words are joined with spaces)
+#   frog-message <recipient> -           read the text from stdin
+#   frog-message -n ...                  dry run: show what would be sent
+#   frog-message --list                  list saved recipients
+#   frog-message --chats <name>          find imessage group chat ids by name
+#
+# <recipient> is a name from ~/.config/frog-message/recipients, a phone number,
+# an email address, or an imessage group chat id.
+#
+# imessage only. it does not send to wechat, telegram or anything else.
+
+setopt extendedglob
+
+SCRIPT="${0:A}"
+RECIPIENTS="$HOME/.config/frog-message/recipients"
+FROG="🐸"
+
+usage() { sed -n '2,14p' "$SCRIPT" | sed 's/^# \{0,1\}//' >&2; exit 1; }
+die() { echo "frog-message: $*" >&2; exit 1; }
+saved() { grep -v '^[[:space:]]*\(#\|$\)' "$RECIPIENTS" 2>/dev/null; }
+
+zparseopts -D -E -F -- n=dry -dry-run=dry -list=list -chats:=chats h=help -help=help || usage
+(( $#help )) && usage
+
+if (( $#list )); then saved; exit 0; fi
+
+if (( $#chats )); then
+  sqlite3 -separator '  ' "$HOME/Library/Messages/chat.db" \
+    "select c.guid, c.display_name,
+            'last ' || coalesce((select date(max(m.date)/1000000000+978307200,'unixepoch','localtime')
+               from chat_message_join j join message m on m.ROWID=j.message_id where j.chat_id=c.ROWID),'never')
+     from chat c where c.guid like '%;+;%' and c.display_name like '%' || replace('${chats[2]//\'/\'\'}','%','') || '%'
+     order by (select max(m.date) from chat_message_join j join message m on m.ROWID=j.message_id where j.chat_id=c.ROWID) desc" || die "couldn't read the messages database (terminal needs full disk access)"
+  exit 0
+fi
+
+(( $# >= 2 )) || usage
+who="$1"; shift
+
+# --- the text ---
+if [[ $# -eq 1 && "$1" == "-" ]]; then text="$(cat)"; else text="$*"; fi
+text="${text##[[:space:]]#}"; text="${text%%[[:space:]]#}"
+# one frog, always: drop any the caller already put in front, then add ours
+while [[ "$text" == "$FROG"* ]]; do text="${text#$FROG}"; text="${text##[[:space:]]#}"; done
+[[ -n "$text" ]] || die "nothing to say. nothing was sent."
+text="$FROG $text"
+
+# --- resolve recipient ---
+target=""
+if [[ -f "$RECIPIENTS" ]]; then
+  while IFS= read -r line; do
+    [[ "$line" == \#* || "$line" != *=* ]] && continue
+    name="${${line%%=*}//[[:space:]]/}"
+    if [[ "${name:l}" == "${who:l}" ]]; then
+      target="${${line#*=}##[[:space:]]#}"; target="${target%%[[:space:]]#}"
+      break
+    fi
+  done < "$RECIPIENTS"
+fi
+if [[ -z "$target" ]]; then
+  digits="${who//[^0-9]/}"
+  if [[ "$who" == *";+;"* || "$who" == *@*.* ]]; then
+    target="$who"
+  elif [[ "$who" == [0-9+\(]* && "$who" != *[a-zA-Z]* && ${#digits} -ge 10 ]]; then
+    if [[ "$who" == +* ]]; then target="+$digits"
+    elif (( ${#digits} == 10 )); then target="+1$digits"
+    else target="+$digits"; fi
+  else
+    die "unknown recipient '$who'. saved names: $(saved | sed 's/[[:space:]]*=.*//' | paste -sd' ' -)"
+  fi
+fi
+# imessage only: a saved name that points at another app is refused, not guessed at
+[[ "$target" == [a-zA-Z]##:* ]] && die "'$who' isn't an imessage recipient. nothing was sent."
+if [[ "$target" == *";+;"* ]]; then kind=chat; else kind=person; fi
+
+if (( $#dry )); then
+  echo "to: $who ($kind $target)"
+  echo "text: $text"
+  exit 0
+fi
+
+osascript - "$text" "$kind" "$target" <<'OSA' || die "messages wouldn't send it."
+on run {body, kind, target}
+  tell application "Messages"
+    if kind is "chat" then
+      send body to chat id target
+    else
+      set svc to 1st account whose service type = iMessage
+      send body to participant target of svc
+    end if
+  end tell
+end run
+OSA
+echo "sent to $who: $text"

@@ -1,0 +1,5 @@
+# name = phone number, email, or imessage group chat id
+# (find group chat ids with: frog-message --chats <name>)
+# copy to ~/.config/frog-message/recipients
+someone = +15555550123
+group = iMessage;+;chat000000000000000000
