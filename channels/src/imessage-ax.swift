@@ -54,6 +54,8 @@ if a.count == 2 && a[1] == "clear-draft" {
 }
 guard a.count == 5, a[1] == "react" else { die("usage: imessage-ax react <conversation name> <message text> <reaction>", 2) }
 let conversation = clean(a[2]), wanted = clean(a[3])
+// an emoji without its skin tone. skin tones are never chosen here: the picker uses the tone saved in macos for that emoji
+func plain(_ s: String) -> String { String(String.UnicodeScalarView(s.unicodeScalars.filter { $0.value != 0xFE0F && !(0x1F3FB...0x1F3FF).contains($0.value) })) }
 func bare(_ s: String) -> String { String(String.UnicodeScalarView(s.unicodeScalars.filter { $0.value != 0xFE0F })) }
 let isEmoji = REACTIONS[a[4]] == nil
 if isEmoji {
@@ -141,8 +143,9 @@ func currentBubble() -> AXUIElement? {
 }
 
 let before = lastEmojiTapback().0
+let base = plain(a[4])
 // an emoji messages already offers on the bubble (recently used) is one action
-if let act = action(bubble, a[4]) {
+if let act = action(bubble, base) {
   if AXUIElementPerformAction(bubble, act as CFString) != .success { die("the tapback action failed", 3) }
 } else {
   // otherwise find it in messages' emoji picker. the picker only searches by
@@ -178,7 +181,8 @@ if let act = action(bubble, a[4]) {
     var wid: CGWindowID = 0, area = CGFloat.greatestFiniteMagnitude
     for wi in (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []) where (wi["kCGWindowOwnerPID"] as? Int32) == pid {
       guard let bd = wi["kCGWindowBounds"], let b = CGRect(dictionaryRepresentation: bd as! CFDictionary), let n = wi["kCGWindowNumber"] as? CGWindowID else { continue }
-      if b.insetBy(dx: -2, dy: -2).contains(rect), b.width * b.height < area { area = b.width * b.height; wid = n }
+      // the smallest window over the results (the list can be taller than the picker: only the visible part is captured)
+      if b.intersects(rect), b.width * b.height < area { area = b.width * b.height; wid = n }
     }
     // the window capture call is hidden from swift in current sdks but still present
     typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
@@ -194,9 +198,11 @@ if let act = action(bubble, a[4]) {
       return buf
     }
     let shot = bitmap(W, H) { $0.interpolationQuality = .high; $0.draw(img, in: CGRect(x: 0, y: 0, width: W, height: H)) }   // one pixel per point
-    guard let font = NSFont(name: "Apple Color Emoji", size: 32) else { return nil }
+    var bestScore = Double.greatestFiniteMagnitude, bx = 0, by = 0
+    for pt in [32.0, 30.0] {        // the picker draws most emoji at 32 points, some a little smaller
+    guard let font = NSFont(name: "Apple Color Emoji", size: pt) else { return nil }
     let glyph = bitmap(box, box) { ctx in
-      let line = CTLineCreateWithAttributedString(NSAttributedString(string: a[4], attributes: [.font: font]))
+      let line = CTLineCreateWithAttributedString(NSAttributedString(string: base, attributes: [.font: font]))
       let b = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
       ctx.textPosition = CGPoint(x: (CGFloat(box) - b.width) / 2 - b.minX, y: (CGFloat(box) - b.height) / 2 - b.minY)
       CTLineDraw(line, ctx)
@@ -204,13 +210,14 @@ if let act = action(bubble, a[4]) {
     var mask: [(Int, Int, Int, Int)] = []
     for y in 0..<box { for x in 0..<box { let i = (y * box + x) * 4; if glyph[i + 3] > 200 { mask.append(((y * W + x) * 4, Int(glyph[i]), Int(glyph[i + 1]), Int(glyph[i + 2]))) } } }
     guard mask.count >= 50 else { return nil }
-    var bestScore = Double.greatestFiniteMagnitude, bx = 0, by = 0
     for oy in 0...(H - box) { for ox in 0...(W - box) {
       let o = (oy * W + ox) * 4; var sum = 0
       for (off, r, g, b) in mask { let j = o + off; sum += abs(Int(shot[j]) - r) + abs(Int(shot[j + 1]) - g) + abs(Int(shot[j + 2]) - b) }
       let sc = Double(sum) / Double(mask.count * 3)
       if sc < bestScore { bestScore = sc; bx = ox; by = oy }
     } }
+    if bestScore < 12 { break }
+    }
     // a true match scores around 10 (of 255); a different emoji scores 25 or more
     guard bestScore < 16 else { return nil }
     let col = (Double(bx) + 20 - 35.5) / 50, row = (Double(by) + 20 - 23.5) / 48        // the picker's grid: 6 columns, 50 by 48 points
@@ -234,8 +241,25 @@ if let act = action(bubble, a[4]) {
   key(125); usleep(350_000)                                  // down: select the first result
   for _ in 0..<cell.0 { key(125); usleep(250_000) }
   for _ in 0..<cell.1 { key(124); usleep(250_000) }
-  usleep(250_000); key(36); usleep(700_000)
-  // an emoji with skin tones opens a small chooser. escape there settles on the
+  usleep(250_000); key(36)
+  // the picker uses the skin tone saved in macos for an emoji. when none is saved
+  // yet it opens a small chooser of buttons: take the plain one. one hand: the
+  // plain emoji is the first button. two hands (handshake): the eleventh.
+  for _ in 0..<12 {
+    usleep(250_000)
+    if lastEmojiTapback().0 > before { break }
+    let tones = extraWindows().flatMap { all($0) }.filter { s($0, kAXRoleAttribute) == "AXButton" }
+    if tones.isEmpty { continue }
+    usleep(1_300_000)                 // the chooser ignores a press while it is still opening
+    let fresh = extraWindows().flatMap { all($0) }.filter { s($0, kAXRoleAttribute) == "AXButton" }   // look again: the first ones go stale
+    let same = fresh.filter { bare(attr($0, kAXDescriptionAttribute) as? String ?? "") == bare(base) }
+    if ProcessInfo.processInfo.environment["IMESSAGE_AX_DEBUG"] != nil { FileHandle.standardError.write("tone chooser: \(tones.count) buttons, \(same.count) plain\n".data(using: .utf8)!) }
+    if let pick = same.count >= 11 ? same[10] : same.first { AXUIElementPerformAction(pick, kAXPressAction as CFString) }
+    // the press doesn't always take. escape in the chooser also settles on the default
+    for _ in 0..<8 { usleep(250_000); if lastEmojiTapback().0 > before { break } }
+    if lastEmojiTapback().0 <= before { closeOverlays() }
+    break
+  }
   // default tone (or on nothing); the database check below decides what happened
   if !extraWindows().isEmpty { closeOverlays() }
   //                                   // return: choose it
@@ -245,7 +269,7 @@ var landed = (0, "")
 for _ in 0..<20 { usleep(250_000); landed = lastEmojiTapback(); if landed.0 > before { break } }
 closeOverlays()
 if landed.0 <= before { die("no tapback was sent") }
-if bare(landed.1) == bare(a[4]) { print("ok"); exit(0) }
+if plain(landed.1) == plain(a[4]) { print("ok"); exit(0) }
 // the wrong emoji landed: take it off again
 usleep(500_000)
 var removed = false
