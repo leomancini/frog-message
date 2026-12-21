@@ -63,6 +63,16 @@ if isEmoji {
 let actionName = REACTIONS[a[4]] ?? a[4]
 guard !wanted.isEmpty else { die("no message text given") }
 
+// one reaction at a time: two runs driving the same messages window would trip over
+// each other. the lock is held until this process exits, however it exits.
+let lockPath = NSHomeDirectory() + "/Library/Caches/frog-message-imessage-ax.lock"
+let lockFd = open(lockPath, O_CREAT | O_RDWR, 0o600)
+if lockFd >= 0 {
+  var got = false
+  for _ in 0..<180 { if flock(lockFd, LOCK_EX | LOCK_NB) == 0 { got = true; break }; usleep(250_000) }   // wait up to 45 seconds
+  guard got else { die("another reaction is still in progress. nothing done.", 6) }
+}
+
 // open the conversation if it isn't the one showing. pressing its row in the
 // list does nothing over accessibility, so open a link to the message itself,
 // in the background: messages switches to that conversation without coming forward.
