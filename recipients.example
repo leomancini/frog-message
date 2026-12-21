@@ -1,5 +1,10 @@
+# copy to ~/.config/frog-message/recipients
 # name = phone number, email, or imessage group chat id
 # (find group chat ids with: frog-message --chats <name>)
-# copy to ~/.config/frog-message/recipients
 someone = +15555550123
 group = iMessage;+;chat000000000000000000
+# whatsapp: the chat's name as the app shows it, optionally with a phone number to open it by
+friend = whatsapp:Friend Name
+friend2 = whatsapp:+15555550124|Friend Two
+# telegram: phone number and the chat's title
+pal = telegram:+15555550125|Pal

@@ -1,31 +1,36 @@
 #!/bin/zsh
-# frog-message — send a text from this mac over imessage (Messages.app).
+# frog-message — send a text from this mac over imessage (Messages.app),
+# whatsapp (WhatsApp.app) or telegram (Telegram.app).
 # every message goes out with 🐸 in front of it.
 #
 #   frog-message <recipient> <text>...   send a text (the words are joined with spaces)
 #   frog-message <recipient> -           read the text from stdin
 #   frog-message -n ...                  dry run: show what would be sent
+#   frog-message --rehearse ...          whatsapp/telegram: do every step except the final send
 #   frog-message --read <recipient>      show the last 20 messages in that conversation
 #   frog-message --read <recipient> --after <id>   only messages newer than that id
 #   frog-message --list                  list saved recipients
 #   frog-message --chats <name>          find imessage group chat ids by name
 #
 # <recipient> is a name from ~/.config/frog-message/recipients, a phone number,
-# an email address, or an imessage group chat id.
+# an email address, or an imessage group chat id. saved names can also point at
+# whatsapp (whatsapp:<chat name>, or whatsapp:<phone>|<chat name>) or telegram
+# (telegram:<phone>|<chat title>). --read is imessage only.
 #
-# imessage only. it does not send to wechat, telegram or anything else.
+# it never sends to wechat.
 
 setopt extendedglob
 
 SCRIPT="${0:A}"
 RECIPIENTS="$HOME/.config/frog-message/recipients"
+CHANNELS="${SCRIPT:h}/channels"
 FROG="🐸"
 
-usage() { sed -n '2,16p' "$SCRIPT" | sed 's/^# \{0,1\}//' >&2; exit 1; }
+usage() { sed -n '2,20p' "$SCRIPT" | sed 's/^# \{0,1\}//' >&2; exit 1; }
 die() { echo "frog-message: $*" >&2; exit 1; }
 saved() { grep -v '^[[:space:]]*\(#\|$\)' "$RECIPIENTS" 2>/dev/null; }
 
-zparseopts -D -E -F -- n=dry -dry-run=dry -list=list -read=read -after:=after -chats:=chats h=help -help=help || usage
+zparseopts -D -E -F -- n=dry -dry-run=dry -rehearse=rehearse -list=list -read=read -after:=after -chats:=chats h=help -help=help || usage
 (( $#help )) && usage
 
 if (( $#list )); then saved; exit 0; fi
@@ -77,9 +82,24 @@ if [[ -z "$target" ]]; then
     die "unknown recipient '$who'. saved names: $(saved | sed 's/[[:space:]]*=.*//' | paste -sd' ' -)"
   fi
 fi
-# imessage only: a saved name that points at another app is refused, not guessed at
-[[ "$target" == [a-zA-Z]##:* ]] && die "'$who' isn't an imessage recipient. nothing was sent."
-if [[ "$target" == *";+;"* ]]; then kind=chat; else kind=person; fi
+if [[ "$target" == whatsapp:* ]]; then
+  kind=whatsapp
+  spec="${target#whatsapp:}"
+  if [[ "$spec" == *"|"* ]]; then wa_phone="${${spec%%|*}//[^0-9]/}"; wa_title="${spec#*|}"
+  else wa_phone=""; wa_title="$spec"; fi
+  [[ -n "$wa_title" ]] || die "bad whatsapp recipient '$who': want whatsapp:<chat name> or whatsapp:<phone>|<chat name>"
+elif [[ "$target" == telegram:* ]]; then
+  kind=telegram
+  spec="${target#telegram:}"
+  tg_phone="${${spec%%|*}//[^0-9]/}"; tg_title="${spec#*|}"
+  [[ -n "$tg_phone" && "$spec" == *"|"* && -n "$tg_title" ]] || die "bad telegram recipient '$who': want telegram:<phone>|<chat title>"
+elif [[ "$target" == [a-zA-Z]##:* ]]; then
+  # wechat and anything else: refused, not guessed at. never add wechat here
+  die "'$who' points at an app frog-message doesn't send to. nothing was sent."
+elif [[ "$target" == *";+;"* ]]; then kind=chat
+else kind=person; fi
+(( $#read )) && [[ $kind == whatsapp || $kind == telegram ]] && die "--read only works for imessage conversations."
+(( $#rehearse )) && [[ $kind != whatsapp && $kind != telegram ]] && die "--rehearse only applies to whatsapp and telegram recipients"
 
 if (( $#read )); then
   # reading only: prints "<id>  <time>  <who>: <text>", oldest first. what people
@@ -115,6 +135,24 @@ fi
 if (( $#dry )); then
   echo "to: $who ($kind $target)"
   echo "text: $text"
+  exit 0
+fi
+
+screen_locked() {
+  ioreg -n Root -d1 -a 2>/dev/null | plutil -extract IOConsoleUsers xml1 -o - - 2>/dev/null | grep -A1 CGSSessionScreenIsLocked | grep -q '<true/>'
+}
+if [[ $kind == whatsapp || $kind == telegram ]]; then
+  # these apps have no scripting interface, so this drives their windows: the
+  # mac must be unlocked, and it takes over the keyboard for a few seconds
+  screen_locked && die "the mac's screen is locked, so $kind can't be driven. nothing sent."
+  if [[ $kind == whatsapp ]]; then
+    if (( $#rehearse )); then WHATSAPP_DRY=1 "$CHANNELS/whatsapp-text" "$wa_phone" "$wa_title" "$text" >/dev/null
+    else "$CHANNELS/whatsapp-text" "$wa_phone" "$wa_title" "$text" >/dev/null; fi
+  else
+    how=send; (( $#rehearse )) && how=dry
+    osascript "$CHANNELS/telegram-text.applescript" "$how" "$tg_phone" "$tg_title" "$text" >/dev/null
+  fi || die "not sent."
+  echo "${rehearse:+rehearsed, not }sent to $who: $text"
   exit 0
 fi
 

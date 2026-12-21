@@ -1,0 +1,82 @@
+#!/bin/zsh
+# whatsapp-text <phone or ""> <chat title> <text>
+#   WHATSAPP_DRY=1   rehearse: everything except the final send, then clear the box
+#
+# sends ONE TEXT MESSAGE to a whatsapp chat by driving WhatsApp.app.
+# the chat is opened by phone number if one is given, otherwise by pressing the
+# row with exactly that name in the chat list. nothing is typed unless the open
+# chat's own label matches <chat title> exactly and the message box is empty,
+# and nothing is sent unless the box holds exactly the message.
+setopt extendedglob
+here="${0:A:h}"; ax="$here/whatsapp-ax"
+fail() { echo "whatsapp: $*" >&2; exit 1; }
+(( $# == 3 )) || fail "usage: whatsapp-text <phone or \"\"> <chat title> <text>"
+phone="${1//[^0-9]/}"; title="$2"; body="$3"
+[[ -n "$title" && -n "$body" ]] || fail "need a chat title and some text. nothing sent."
+[[ -x "$ax" ]] || fail "helper missing: $ax (build it with channels/build.sh)"
+
+wait_for() { local n=$1; shift; repeat $n; do "$@" && return 0; sleep 0.5; done; return 1; }
+is_title() { [[ "$("$ax" title)" == "$title" ]]; }
+box() { "$ax" value AXTextArea "Compose message"; }
+box_empty() { [[ -z "$(box)" ]]; }
+box_is_body() { [[ "$(box)" == "$body" ]]; }
+keys() {  # keys <applescript lines...>: only if whatsapp is the app in front
+  local a=(-e 'tell application "System Events"' -e 'if (name of first process whose frontmost is true) is not "WhatsApp" then error "not in front"')
+  for l in "$@"; do a+=(-e "$l"); done
+  osascript $a -e 'end tell' >/dev/null 2>&1
+}
+clear_box() {
+  osascript -e 'tell application "WhatsApp" to activate' >/dev/null; sleep 0.4
+  "$ax" focus AXTextArea "Compose message"; sleep 0.5
+  keys 'keystroke "a" using command down' 'delay 0.2' 'key code 51'; sleep 0.6
+  box_empty
+}
+
+pgrep -xq WhatsApp || { open -a WhatsApp; sleep 4; }
+osascript -e 'tell application "WhatsApp" to activate' >/dev/null; sleep 0.5
+"$ax" title >/dev/null || fail "can't read whatsapp's window. nothing sent."
+"$ax" has AXTextArea "Caption text field" && fail "a photo preview is open in whatsapp. close it first. nothing sent."
+
+if ! is_title; then
+  if [[ -n "$phone" ]]; then open "whatsapp://send?phone=$phone"
+  else "$ax" row "$title" || fail "no chat named \"$title\" in whatsapp's chat list. nothing sent."; fi
+fi
+wait_for 20 is_title || fail "expected chat \"$title\" but found \"$("$ax" title)\". nothing sent."
+
+"$ax" has AXTextArea "Compose message" || fail "couldn't find the message box. nothing sent."
+box_empty || fail "there's an unsent draft in this chat. clear it first. nothing sent."
+
+saved="$(osascript -e 'try' -e 'the clipboard as text' -e 'end try' 2>/dev/null)"
+restore() { [[ -n "$saved" ]] && print -rn -- "$saved" | pbcopy; }
+print -rn -- "$body" | pbcopy
+
+# whatsapp sometimes ignores a paste when the box has only just been given the
+# cursor, so try up to three times, and only while the box is still empty
+landed=""
+repeat 3; do
+  osascript -e 'tell application "WhatsApp" to activate' >/dev/null; sleep 0.4
+  "$ax" focus AXTextArea "Compose message"; sleep 0.5
+  is_title || { restore; fail "chat changed before typing. nothing sent."; }
+  keys 'keystroke "v" using command down' || { restore; fail "whatsapp isn't the app in front (is the screen locked?). nothing sent."; }
+  if wait_for 6 box_is_body; then landed=1; break; fi
+  box_empty || break
+done
+if [[ -z "$landed" ]]; then
+  got="$(box)"; clear_box; restore
+  fail "the message box didn't end up holding the message (it held \"$got\"). nothing sent."
+fi
+is_title || { clear_box; restore; fail "chat changed before sending. nothing sent."; }
+
+if [[ -n "$WHATSAPP_DRY" ]]; then
+  clear_box || { restore; fail "rehearsal left text in the message box. clear it in the app."; }
+else
+  # for text, pressing the send button through accessibility does nothing, so
+  # send with return: cursor in the box, whatsapp in front, right chat, same breath
+  osascript -e 'tell application "WhatsApp" to activate' >/dev/null; sleep 0.3
+  "$ax" focus AXTextArea "Compose message"; sleep 0.4
+  { is_title && box_is_body; } || { clear_box; restore; fail "the chat or the message changed before sending. nothing sent."; }
+  keys 'key code 36' || { clear_box; restore; fail "whatsapp isn't the app in front. nothing sent."; }
+  wait_for 12 box_empty || { restore; fail "pressed send but the message is still in the box. check the app."; }
+fi
+restore
+echo ok
