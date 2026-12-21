@@ -1,11 +1,12 @@
 {
-  "model": "claude-opus-5-5",
+  "model": "claude-sonnet-5-5",
   "max_replies_per_hour": 12,
   "web_search_max_uses": 3,
   "triggers": ["frog", "froggy", "claude", "🐸"],
   "chats": {
     "group": {
       "owner": "Your Name",
+      "title": "the name messages shows for this chat (needed for tapbacks)",
       "about": "a sentence or two about this chat and its tone",
       "people": { "+15555550123": "Someone", "pal@example.com": "Pal" }
     },
