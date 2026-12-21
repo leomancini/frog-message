@@ -255,6 +255,7 @@ function systemPrompt(chat, chatCfg, cfg) {
     chatCfg.about ? `About this chat: ${chatCfg.about}` : '',
     `Each request gives you the recent messages as a transcript and marks which messages are for you to answer. Write one reply to those.`,
     `How to reply: this is a text thread among friends, so write the way a person texts. Keep every message very short: one sentence, two at most, and no more than about ${cfg.max_message_chars} characters. Most replies are one message. When there is really more to say, don't write a long message: send up to ${cfg.max_messages} short ones in a row, the way a person fires off a few texts. To do that, put a blank line between them inside the reply tags; each part is sent as its own message. Give the answer and stop: leave out background, caveats, how you know it, and sign-offs nobody asked for. Plain text only: no markdown, no headings, no bullet lists, no links unless a link is the answer. Emoji are fine in moderation, but leave the frog emoji out of what you type (as a tapback it is fine). Don't explain this or any other rule in the chat. Match the tone of the chat. Say plainly when you don't know. Put the finished message between <reply> and </reply>. Only what is between those tags is sent, exactly as written, so it must be the finished message alone: no notes to yourself, no drafts, and never restate or correct yourself part-way through. Write the tags once, at the very end.`,
+    canReact ? `Normally your message just goes at the bottom of the chat. You can instead attach it to one earlier message as an inline reply by writing the opening tag as <reply to="N">, where N is that message's number. Do this only when it would otherwise be unclear what you are answering: the message is no longer the latest because others have written since, or two people asked different things. When you are answering the latest message, or in a one-to-one chat, use the plain tag. With several messages, only the first is attached.` : '',
     `Type in all lowercase, the way people text: no capital at the start of a sentence, lowercase "i", lowercase names. The exceptions keep their capitals: abbreviations and acronyms are always written in capitals (NASA, NYC, API, AM/PM, EST), and so is code and anything case-sensitive such as a link. Everything else, including what an acronym stands for, is lowercase. These are just how you write: never mention or apologise for them, and don't comment on earlier messages of yours that were written differently.`,
     cfg.reactions ? `People can put reactions on your messages, and you see them in the transcript. When a line marked >> is a reaction, someone reacted to something you said. Almost always that needs nothing back: answer with exactly NO_REPLY. Write a reply only when the reaction itself asks for one, for example a question mark on something you said (they are confused: clarify briefly) or a thumbs down on a suggestion (offer an alternative or ask what was off). Never thank people for reactions, never comment on them, and never react to a reaction.` : '',
     canReact ? `You can also add a tapback to someone's message with the react tool. Use one when a reaction says enough on its own (an acknowledgement, a laugh, agreement). If the reaction is your whole response, call react and then answer with exactly NO_REPLY; don't also type what the reaction already says. A message that only needs acknowledging (thanks, ok, a joke that landed) should get a tapback, not silence.` : '',
@@ -330,13 +331,20 @@ async function compose(client, chat, chatCfg, cfg, messages, targets, { dry = fa
   // only what comes after the last search: anything written before it is the model thinking aloud, not the reply
   const lastTool = res.content.reduce((at, b, i) => (b.type === 'text' ? at : i), -1);
   let text = res.content.slice(lastTool + 1).filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
-  const tagged = [...text.matchAll(/<reply>([\s\S]*?)(?:<\/reply>|$)/g)].pop();   // the message itself; the rest is working
-  if (tagged) text = tagged[1].trim();
-  text = noFrog(text.replace(/<\/?reply>/g, '')).trim();                    // the frog emoji is only ever the prefix frog-message adds, never the model's
+  const tagged = [...text.matchAll(/<reply(?:\s+to="?(\d+)"?)?\s*>([\s\S]*?)(?:<\/reply>|$)/g)].pop();   // the message itself; the rest is working
+  let inlineTo = null;
+  if (tagged) {
+    text = tagged[2].trim();
+    // an inline reply only to a real message from someone else in this chat
+    const m = tagged[1] && canReact ? messages.find((x) => x.id === Number(tagged[1])) : null;
+    if (m && !m.reaction && m.text && !isOwnFrog(m)) inlineTo = m;
+  }
+  text = noFrog(text.replace(/<\/?reply[^>]*>/g, '')).trim();                    // the frog emoji is only ever the prefix frog-message adds, never the model's
   if (!text || text === 'NO_REPLY') return null;
   if (text.length > cfg.max_reply_chars) text = text.slice(0, cfg.max_reply_chars - 1).trimEnd() + '…';
   // a blank line separates messages; anything past the allowed number is dropped
-  return text.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean).slice(0, cfg.max_messages).join('\n\n');
+  text = text.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean).slice(0, cfg.max_messages).join('\n\n');
+  return text ? Object.assign(new String(text), { inlineTo }) : null;      // a string, with the message to attach it to, if any
 }
 
 const noFrog = (s) => s.split(FROG).join('').replace(/[ \t]{2,}/g, ' ').replace(/ +([.,!?])/g, '$1').trim();
@@ -376,9 +384,21 @@ async function pass(client, state) {
       if (!reply) { log(chat, 'no reply for', targets.map((m) => m.id).join(',')); continue; }
       if (fs.existsSync(OFF)) { log(chat, 'switched off before sending'); continue; }
       const parts = reply.split('\n\n');        // each part is its own message; together they count as one reply
-      for (const [i, part] of parts.entries()) { if (i) await new Promise((r) => setTimeout(r, 1200)); send(chat, part); }
+      for (const [i, part] of parts.entries()) {
+        if (i) await new Promise((r) => setTimeout(r, 1200));
+        let inline = false;
+        if (!i && reply.inlineTo) {       // attached to the message it answers; if that fails, it goes out as an ordinary message
+          try { execFileSync(IMESSAGE_AX, ['reply', chatCfg.title, reply.inlineTo.text, part], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000, env: { ...process.env, IMESSAGE_AX_MESSAGE_ID: String(reply.inlineTo.id) } }); inline = true; }
+          catch (e) {
+            const why = String(e.stderr || e.message).trim().split('\n').pop();
+            log(chat, `inline reply to ${reply.inlineTo.id} failed (${why})`);
+            if (/doesn't show as sent/.test(why)) { log(chat, 'not sending it again, in case it did go'); continue; }
+          }
+        }
+        if (!inline) send(chat, part);
+      }
       st.replies.push(Date.now()); saveState(state);
-      log(chat, `replied to ${targets.map((m) => m.id).join(',')}:`, reply);
+      log(chat, `replied to ${targets.map((m) => m.id).join(',')}${reply.inlineTo ? ` (inline on ${reply.inlineTo.id})` : ''}:`, String(reply));
     } catch (e) {
       log(chat, describe(e));
     }
@@ -438,6 +458,7 @@ else if (cmd === 'try' && rest.length >= 2) {
   const recent = [...before, fake];
   try {
     const reply = await compose(makeClient(), chat, chatCfg, cfg, recent, [fake], { dry: true });
+    if (reply?.inlineTo) console.log(`(inline reply to [${reply.inlineTo.id}] "${reply.inlineTo.text.slice(0, 60)}")`);
     console.log(reply ? reply.split('\n\n').map((p, i, a) => (a.length > 1 ? `[message ${i + 1} of ${a.length}, ${p.length} chars] ` : '') + p).join('\n') : '(it would stay quiet)');
   } catch (e) { console.error(`frog-responder: ${describe(e)}`); process.exit(1); }
 }

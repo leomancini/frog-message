@@ -2,6 +2,7 @@
 //   imessage-ax react <conversation name> <message text> <reaction>
 //   imessage-ax clear-draft
 //   imessage-ax request-access
+//   imessage-ax reply <conversation name> <message text> <reply text>     an inline reply attached to that message
 //   imessage-ax mark-read <conversation name>
 // <conversation name> is the name Messages shows for the chat (a group's name, or
 // a person's name). <message text> is the start of the message to react to; the
@@ -62,12 +63,13 @@ if a.count == 3 && a[1] == "mark-read" {
   guard let act = actions(row).first(where: { $0.hasPrefix("Name:Mark as Read\n") }) else { print("already read"); exit(0) }
   exit(AXUIElementPerformAction(row, act as CFString) == .success ? 0 : 3)
 }
-guard a.count == 5, a[1] == "react" else { die("usage: imessage-ax react <conversation name> <message text> <reaction>", 2) }
+guard a.count == 5, a[1] == "react" || a[1] == "reply" else { die("usage: imessage-ax react <conversation name> <message text> <reaction>\n       imessage-ax reply <conversation name> <message text> <reply text>", 2) }
+let replying = a[1] == "reply"
 let conversation = clean(a[2]), wanted = clean(a[3])
 // an emoji without its skin tone. skin tones are never chosen here: the picker uses the tone saved in macos for that emoji
 func plain(_ s: String) -> String { String(String.UnicodeScalarView(s.unicodeScalars.filter { $0.value != 0xFE0F && !(0x1F3FB...0x1F3FF).contains($0.value) })) }
 func bare(_ s: String) -> String { String(String.UnicodeScalarView(s.unicodeScalars.filter { $0.value != 0xFE0F })) }
-let isEmoji = REACTIONS[a[4]] == nil
+let isEmoji = !replying && REACTIONS[a[4]] == nil
 if isEmoji {
   guard a[4].count == 1, let f = a[4].unicodeScalars.first, f.properties.isEmoji, f.value > 0xFF || a[4].unicodeScalars.count > 1
   else { die("unknown reaction \(a[4]). one of: \(REACTIONS.keys.sorted().joined(separator: ", ")), or a single emoji", 2) }
@@ -121,6 +123,7 @@ func extraWindows() -> [AXUIElement] { (attr(root, kAXWindowsAttribute) as? [AXU
 func overlayOpen() -> Bool { !extraWindows().isEmpty || all(window()).contains { s($0, kAXRoleAttribute) == "AXPopover" || s($0, "AXIdentifier") == "TapbackPickerCollectionView" } }
 func closeOverlays() { for _ in 0..<5 { if !overlayOpen() { return }; key(53); usleep(600_000) } }
 closeOverlays()
+if let b = all(window()).first(where: { s($0, kAXRoleAttribute) == "AXButton" && s($0, kAXDescriptionAttribute) == "Dismiss replies" }) { AXUIElementPerformAction(b, kAXPressAction as CFString); usleep(600_000) }   // a reply view left open hides the other messages
 
 // the newest bubble from someone else whose text starts with the wanted text
 // a message that has just arrived takes a few seconds to show up in a messages
@@ -133,6 +136,39 @@ func lookForBubble() -> AXUIElement? {
 var found: AXUIElement?
 for _ in 0..<24 { found = lookForBubble(); if found != nil { break }; usleep(500_000) }
 guard let bubble = found else { die("couldn't find that message on screen") }
+
+if replying {
+  // an inline reply. the "Reply…" action on the bubble does nothing while messages is in the
+  // background, but the same item in the bubble's context menu works. the menu is on screen
+  // only until the item is found, then the reply view opens with its own message box.
+  func replyView() -> Bool { all(window()).contains { s($0, kAXDescriptionAttribute) == "Reply transcript" } }
+  func dismiss() { if let b = all(window()).first(where: { s($0, kAXRoleAttribute) == "AXButton" && s($0, kAXDescriptionAttribute) == "Dismiss replies" }) { AXUIElementPerformAction(b, kAXPressAction as CFString) } }
+  let text = a[4].trimmingCharacters(in: .whitespacesAndNewlines)
+  guard !text.isEmpty else { die("no reply text given") }
+  let target = sql("select guid from message where ROWID=\(Int(ProcessInfo.processInfo.environment["IMESSAGE_AX_MESSAGE_ID"] ?? "") ?? 0)")
+  let before = Int(sql("select coalesce(max(ROWID),0) from message")) ?? 0
+  AXUIElementPerformAction(bubble, "AXShowMenu" as CFString)
+  var item: AXUIElement?
+  for _ in 0..<20 { usleep(100_000); item = all(root).first { s($0, kAXRoleAttribute) == "AXMenuItem" && s($0, kAXTitleAttribute) == "Reply…" }; if item != nil { break } }
+  guard let item = item else { key(53); die("the reply item never appeared", 3) }
+  AXUIElementPerformAction(item, kAXPressAction as CFString)
+  var open = false
+  for _ in 0..<30 { usleep(100_000); if replyView() { open = true; break } }
+  guard open else { key(53); die("the reply view didn't open", 3) }
+  guard let box = first(all(window()), id: "messageBodyField"),
+        AXUIElementSetAttributeValue(box, kAXValueAttribute as CFString, text as CFString) == .success else { dismiss(); die("couldn't fill in the reply", 3) }
+  AXUIElementSetAttributeValue(box, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+  usleep(400_000)
+  guard replyView(), s(box, kAXValueAttribute) == clean(text) else { AXUIElementSetAttributeValue(box, kAXValueAttribute as CFString, "" as CFString); dismiss(); die("the reply box didn't take the text. nothing sent.", 3) }
+  key(36)
+  // sent means a new message of ours that hangs off the target
+  var sent = false
+  for _ in 0..<40 { usleep(250_000); if sql("select count(*) from message where ROWID>\(before) and is_from_me=1 and thread_originator_guid\(target.isEmpty ? " is not null" : "='\(target)'")") != "0" { sent = true; break } }
+  if !sent { AXUIElementSetAttributeValue(box, kAXValueAttribute as CFString, "" as CFString) }
+  dismiss()
+  guard sent else { die("the reply doesn't show as sent", 5) }
+  print("ok"); exit(0)
+}
 guard s(window(), kAXTitleAttribute) == conversation else { die("the conversation changed. nothing done.") }
 func action(_ e: AXUIElement, _ name: String) -> String? { actions(e).first { bare($0).hasPrefix("Name:\(bare(name))\n") } }
 
