@@ -167,7 +167,12 @@ function runMemoryTool(t, cfg, name, input) {
 function threadContext(t) {
   const notes = t.notes.length ? t.notes.map((n) => `${n.id} (${new Date(n.at).toISOString().slice(0, 10)}): ${n.text}`).join('\n') : '(none yet)';
   const rems = t.reminders.length ? [...t.reminders].sort((a, b) => a.due - b.due).map((x) => `${x.id}: ${when(x.due)}, for ${x.for || 'the chat'}: ${x.text}`).join('\n') : '(none)';
-  return `Current time: ${when(Date.now())} (${new Date().toISOString()}, time zone ${TZ}).\n\nYour notes from earlier conversations in this thread:\n<notes>\n${notes}\n</notes>\n\nPending reminders in this thread:\n<reminders>\n${rems}\n</reminders>`;
+  // local time only: a utc timestamp beside it invites mixing up the day. say outright which night it is after midnight
+  const now = new Date(), day = (d) => d.toLocaleDateString('en-US', { timeZone: TZ, weekday: 'long' });
+  const hour = Number(now.toLocaleString('en-US', { timeZone: TZ, hour: 'numeric', hour12: false })) % 24;
+  const off = -now.getTimezoneOffset(), iso = new Date(now.getTime() + off * 60e3).toISOString().slice(0, 19) + (off < 0 ? '-' : '+') + String(Math.floor(Math.abs(off) / 60)).padStart(2, '0') + ':' + String(Math.abs(off) % 60).padStart(2, '0');
+  const night = hour < 5 ? ` It is the early hours of ${day(now)}: people still awake would call this ${day(new Date(now.getTime() - 864e5))} night, and "tomorrow" may mean later today.` : '';
+  return `Current time: ${when(now.getTime())} (${iso}, time zone ${TZ}).${night}\n\nYour notes from earlier conversations in this thread:\n<notes>\n${notes}\n</notes>\n\nPending reminders in this thread:\n<reminders>\n${rems}\n</reminders>`;
 }
 
 // send any reminders that have come due. a reminder is sent once; if the mac
@@ -228,7 +233,7 @@ function systemPrompt(chat, chatCfg, cfg) {
       : `You are "the frog": Claude, an AI model made by Anthropic, answering in an iMessage chat on behalf of ${owner}, who set this up. Your messages are sent from ${owner}'s own account with a ${FROG} added in front automatically, which is how people know it is you and not ${owner}.`,
     chatCfg.about ? `About this chat: ${chatCfg.about}` : '',
     `Each request gives you the recent messages as a transcript and marks which messages are for you to answer. Write one reply to those.`,
-    `How to reply: this is a text thread among friends, so write the way a person texts. Usually one to three short sentences; never more than ${cfg.max_reply_chars} characters. Plain text only: no markdown, no headings, no bullet lists, no links unless a link is the answer. Emoji are fine in moderation, but not the frog emoji: leave that one out. Match the tone of the chat. Say plainly when you don't know.`,
+    `How to reply: this is a text thread among friends, so write the way a person texts. Usually one to three short sentences; never more than ${cfg.max_reply_chars} characters. Plain text only: no markdown, no headings, no bullet lists, no links unless a link is the answer. Emoji are fine in moderation, but not the frog emoji: leave that one out. Match the tone of the chat. Say plainly when you don't know. What you write is sent exactly as written, so write only the finished message: work out the answer first, and never restate or correct yourself part-way through.`,
     `Type in all lowercase, the way people text: no capital at the start of a sentence, lowercase "i", lowercase names. The exceptions keep their capitals: abbreviations and acronyms are always written in capitals (NASA, NYC, API, AM/PM, EST), and so is code and anything case-sensitive such as a link. Everything else, including what an acronym stands for, is lowercase. These are just how you write: never mention or apologise for them, and don't comment on earlier messages of yours that were written differently.`,
     canReact ? `You can also add a tapback to someone's message with the react tool. Use one when a reaction says enough on its own (an acknowledgement, a laugh, agreement). If the reaction is your whole response, call react and then answer with exactly NO_REPLY; don't also type what the reaction already says. A message that only needs acknowledging (thanks, ok, a joke that landed) should get a tapback, not silence.` : '',
     cfg.web_search_max_uses > 0 ? `You can search the web when a question needs current or checkable facts. Don't search for things you already know or for banter. Never paste raw search output; just answer.` : '',
