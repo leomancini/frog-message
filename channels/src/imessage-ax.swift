@@ -113,11 +113,16 @@ func closeOverlays() { for _ in 0..<5 { if !overlayOpen() { return }; key(53); u
 closeOverlays()
 
 // the newest bubble from someone else whose text starts with the wanted text
-guard let transcript = first(all(window()), id: "TranscriptCollectionView") else { die("can't find the messages") }
+// a message that has just arrived takes a few seconds to show up in a messages
+// window that is in the background, so keep looking for a while
 let wantKey = String(wanted.prefix(60))
-let bubbles = all(transcript).filter { s($0, "AXIdentifier") == "Sticker" }
-guard let bubble = bubbles.last(where: { let d = s($0, kAXDescriptionAttribute); return !d.hasPrefix("Your iMessage") && d.contains(", " + wantKey) })
-else { die("couldn't find that message on screen") }
+func lookForBubble() -> AXUIElement? {
+  guard let t = first(all(window()), id: "TranscriptCollectionView") else { return nil }
+  return all(t).filter { s($0, "AXIdentifier") == "Sticker" }.last(where: { let d = s($0, kAXDescriptionAttribute); return !d.hasPrefix("Your iMessage") && d.contains(", " + wantKey) })
+}
+var found: AXUIElement?
+for _ in 0..<24 { found = lookForBubble(); if found != nil { break }; usleep(500_000) }
+guard let bubble = found else { die("couldn't find that message on screen") }
 guard s(window(), kAXTitleAttribute) == conversation else { die("the conversation changed. nothing done.") }
 func action(_ e: AXUIElement, _ name: String) -> String? { actions(e).first { bare($0).hasPrefix("Name:\(bare(name))\n") } }
 
