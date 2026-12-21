@@ -40,7 +40,9 @@ const DEFAULTS = {
   context_messages: 25,        // how much of the chat the model sees
   max_replies_per_hour: 12,    // per chat; past this it stays quiet
   max_age_minutes: 10,         // don't answer something that old (mac was asleep, etc)
-  max_reply_chars: 900,
+  max_message_chars: 110,      // what the bot is told to keep each message under
+  max_messages: 4,             // a longer answer goes out as up to this many separate messages
+  max_reply_chars: 450,        // hard cap on a whole reply, all its messages together
   web_search_max_uses: 5,      // 0 turns web search off
   triggers: ['frog', 'froggy', 'claude', FROG],
   reactions: true,             // tapbacks, for chats that give the `title` messages shows for them
@@ -251,7 +253,7 @@ function systemPrompt(chat, chatCfg, cfg) {
       : `You are "the frog": Claude, an AI model made by Anthropic, answering in an iMessage chat on behalf of ${owner}, who set this up. Your messages are sent from ${owner}'s own account with a ${FROG} added in front automatically, which is how people know it is you and not ${owner}.`,
     chatCfg.about ? `About this chat: ${chatCfg.about}` : '',
     `Each request gives you the recent messages as a transcript and marks which messages are for you to answer. Write one reply to those.`,
-    `How to reply: this is a text thread among friends, so write the way a person texts. Usually one to three short sentences; never more than ${cfg.max_reply_chars} characters. Plain text only: no markdown, no headings, no bullet lists, no links unless a link is the answer. Emoji are fine in moderation, but leave the frog emoji out of what you type (as a tapback it is fine). Don't explain this or any other rule in the chat. Match the tone of the chat. Say plainly when you don't know. Put the finished message between <reply> and </reply>. Only what is between those tags is sent, exactly as written, so it must be the finished message alone: no notes to yourself, no drafts, and never restate or correct yourself part-way through. Write the tags once, at the very end.`,
+    `How to reply: this is a text thread among friends, so write the way a person texts. Keep every message very short: one sentence, two at most, and no more than about ${cfg.max_message_chars} characters. Most replies are one message. When there is really more to say, don't write a long message: send up to ${cfg.max_messages} short ones in a row, the way a person fires off a few texts. To do that, put a blank line between them inside the reply tags; each part is sent as its own message. Give the answer and stop: leave out background, caveats, how you know it, and sign-offs nobody asked for. Plain text only: no markdown, no headings, no bullet lists, no links unless a link is the answer. Emoji are fine in moderation, but leave the frog emoji out of what you type (as a tapback it is fine). Don't explain this or any other rule in the chat. Match the tone of the chat. Say plainly when you don't know. Put the finished message between <reply> and </reply>. Only what is between those tags is sent, exactly as written, so it must be the finished message alone: no notes to yourself, no drafts, and never restate or correct yourself part-way through. Write the tags once, at the very end.`,
     `Type in all lowercase, the way people text: no capital at the start of a sentence, lowercase "i", lowercase names. The exceptions keep their capitals: abbreviations and acronyms are always written in capitals (NASA, NYC, API, AM/PM, EST), and so is code and anything case-sensitive such as a link. Everything else, including what an acronym stands for, is lowercase. These are just how you write: never mention or apologise for them, and don't comment on earlier messages of yours that were written differently.`,
     cfg.reactions ? `People can put reactions on your messages, and you see them in the transcript. When a line marked >> is a reaction, someone reacted to something you said. Almost always that needs nothing back: answer with exactly NO_REPLY. Write a reply only when the reaction itself asks for one, for example a question mark on something you said (they are confused: clarify briefly) or a thumbs down on a suggestion (offer an alternative or ask what was off). Never thank people for reactions, never comment on them, and never react to a reaction.` : '',
     canReact ? `You can also add a tapback to someone's message with the react tool. Use one when a reaction says enough on its own (an acknowledgement, a laugh, agreement). If the reaction is your whole response, call react and then answer with exactly NO_REPLY; don't also type what the reaction already says. A message that only needs acknowledging (thanks, ok, a joke that landed) should get a tapback, not silence.` : '',
@@ -332,7 +334,8 @@ async function compose(client, chat, chatCfg, cfg, messages, targets, { dry = fa
   text = noFrog(text.replace(/<\/?reply>/g, '')).trim();                    // the frog emoji is only ever the prefix frog-message adds, never the model's
   if (!text || text === 'NO_REPLY') return null;
   if (text.length > cfg.max_reply_chars) text = text.slice(0, cfg.max_reply_chars - 1).trimEnd() + '…';
-  return text;
+  // a blank line separates messages; anything past the allowed number is dropped
+  return text.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean).slice(0, cfg.max_messages).join('\n\n');
 }
 
 const noFrog = (s) => s.split(FROG).join('').replace(/[ \t]{2,}/g, ' ').replace(/ +([.,!?])/g, '$1').trim();
@@ -366,7 +369,8 @@ async function pass(client, state) {
       const reply = await compose(client, chat, chatCfg, cfg, recent, targets);
       if (!reply) { log(chat, 'no reply for', targets.map((m) => m.id).join(',')); continue; }
       if (fs.existsSync(OFF)) { log(chat, 'switched off before sending'); continue; }
-      send(chat, reply);
+      const parts = reply.split('\n\n');        // each part is its own message; together they count as one reply
+      for (const [i, part] of parts.entries()) { if (i) await new Promise((r) => setTimeout(r, 1200)); send(chat, part); }
       st.replies.push(Date.now()); saveState(state);
       log(chat, `replied to ${targets.map((m) => m.id).join(',')}:`, reply);
     } catch (e) {
@@ -428,7 +432,7 @@ else if (cmd === 'try' && rest.length >= 2) {
   const recent = [...before, fake];
   try {
     const reply = await compose(makeClient(), chat, chatCfg, cfg, recent, [fake], { dry: true });
-    console.log(reply ? reply : '(it would stay quiet)');
+    console.log(reply ? reply.split('\n\n').map((p, i, a) => (a.length > 1 ? `[message ${i + 1} of ${a.length}, ${p.length} chars] ` : '') + p).join('\n') : '(it would stay quiet)');
   } catch (e) { console.error(`frog-responder: ${describe(e)}`); process.exit(1); }
 }
 else if (cmd === 'once' || cmd === 'run') {

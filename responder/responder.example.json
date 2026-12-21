@@ -2,6 +2,8 @@
   "model": "claude-sonnet-5-5",
   "max_replies_per_hour": 12,
   "web_search_max_uses": 5,
+  "max_message_chars": 110,
+  "max_messages": 4,
   "triggers": ["frog", "froggy", "claude", "🐸"],
   "chats": {
     "group": {

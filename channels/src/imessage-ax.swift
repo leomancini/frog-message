@@ -118,7 +118,7 @@ closeOverlays()
 let wantKey = String(wanted.prefix(60))
 func lookForBubble() -> AXUIElement? {
   guard let t = first(all(window()), id: "TranscriptCollectionView") else { return nil }
-  return all(t).filter { s($0, "AXIdentifier") == "Sticker" }.last(where: { let d = s($0, kAXDescriptionAttribute); return !d.hasPrefix("Your iMessage") && d.contains(", " + wantKey) })
+  return all(t).filter { ["Sticker", "BigEmojiIdentifier"].contains(s($0, "AXIdentifier")) }.last(where: { let d = s($0, kAXDescriptionAttribute); return !d.hasPrefix("Your iMessage") && d.contains(", " + wantKey) })
 }
 var found: AXUIElement?
 for _ in 0..<24 { found = lookForBubble(); if found != nil { break }; usleep(500_000) }
@@ -144,7 +144,7 @@ func popover() -> AXUIElement? { find { s($0, kAXRoleAttribute) == "AXPopover" }
 func typeText(_ str: String) { for ch in str { let u = Array(String(ch).utf16); post { let e = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: $0); e?.keyboardSetUnicodeString(stringLength: u.count, unicodeString: u); return e }; usleep(40_000) } }
 func currentBubble() -> AXUIElement? {
   guard let t = first(all(window()), id: "TranscriptCollectionView") else { return nil }
-  return all(t).filter { s($0, "AXIdentifier") == "Sticker" }.last(where: { let d = s($0, kAXDescriptionAttribute); return !d.hasPrefix("Your iMessage") && d.contains(", " + wantKey) })
+  return all(t).filter { ["Sticker", "BigEmojiIdentifier"].contains(s($0, "AXIdentifier")) }.last(where: { let d = s($0, kAXDescriptionAttribute); return !d.hasPrefix("Your iMessage") && d.contains(", " + wantKey) })
 }
 
 let before = lastEmojiTapback().0
