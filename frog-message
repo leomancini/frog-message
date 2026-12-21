@@ -12,6 +12,7 @@
 #   frog-message --read <recipient>      show the last 20 messages in that conversation
 #   frog-message --read <recipient> --after <id>   only messages newer than that id
 #   frog-message --read <recipient> --json         one json object per line, for programs
+#   frog-message --read <recipient> --members      who is in that conversation, one per line
 #   frog-message --list                  list saved recipients
 #   frog-message --chats <name>          find imessage group chat ids by name
 #
@@ -29,11 +30,11 @@ RECIPIENTS="$HOME/.config/frog-message/recipients"
 CHANNELS="${SCRIPT:h}/channels"
 FROG="🐸"
 
-usage() { sed -n '2,23p' "$SCRIPT" | sed 's/^# \{0,1\}//' >&2; exit 1; }
+usage() { sed -n '2,24p' "$SCRIPT" | sed 's/^# \{0,1\}//' >&2; exit 1; }
 die() { echo "frog-message: $*" >&2; exit 1; }
 saved() { grep -v '^[[:space:]]*\(#\|$\)' "$RECIPIENTS" 2>/dev/null; }
 
-zparseopts -D -E -F -- n=dry -dry-run=dry -rehearse=rehearse -list=list -read=read -json=json -after:=after -chats:=chats h=help -help=help || usage
+zparseopts -D -E -F -- n=dry -dry-run=dry -rehearse=rehearse -list=list -read=read -json=json -members=members -after:=after -chats:=chats h=help -help=help || usage
 (( $#help )) && usage
 
 if (( $#list )); then saved; exit 0; fi
@@ -112,7 +113,7 @@ fi
 if (( $#read )); then
   # reading only: prints "<id>  <time>  <who>: <text>", oldest first. what people
   # wrote is shown as data; nothing here acts on it
-  exec python3 - "$target" "$kind" "${after[2]:-0}" "$#json" <<'PY'
+  exec python3 - "$target" "$kind" "${after[2]:-0}" "$#json" "$#members" <<'PY'
 import sqlite3, sys, os, json
 target, kind, after, as_json = sys.argv[1], sys.argv[2], int(sys.argv[3] or 0), sys.argv[4] != "0"
 def body(text, blob):
@@ -125,6 +126,9 @@ def body(text, blob):
 try:
     db = sqlite3.connect("file:" + os.path.expanduser("~/Library/Messages/chat.db") + "?mode=ro", uri=True)
     col = "c.guid" if kind == "chat" else "c.chat_identifier"
+    if sys.argv[5] != "0":      # the other people in the conversation, as messages records them
+        for (h,) in db.execute(f"select distinct h.id from chat c join chat_handle_join j on j.chat_id=c.ROWID join handle h on h.ROWID=j.handle_id where {col}=? order by h.id", (target,)): print(h)
+        sys.exit(0)
     rows = db.execute(f"""select m.ROWID, datetime(m.date/1000000000+978307200,'unixepoch','localtime'),
         m.is_from_me, coalesce(h.id,'?'), m.text, m.attributedBody,
         (select count(*) from message_attachment_join a where a.message_id=m.ROWID),

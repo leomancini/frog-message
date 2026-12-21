@@ -200,6 +200,20 @@ function read(chat, after) {
   return out.split('\n').filter(Boolean).map((l) => JSON.parse(l));
 }
 
+// who is in the chat, by name only. handles (numbers, emails) never reach the model:
+// people without a name in the config are only counted
+function membersLine(chat, chatCfg) {
+  let handles;
+  try { handles = execFileSync(FROG_MESSAGE, ['--read', chat, '--members'], { encoding: 'utf8' }).split('\n').filter(Boolean); }
+  catch { return ''; }
+  if (!handles.length) return '';
+  const known = chatCfg.people || {};
+  const names = [...new Set(handles.filter((h) => known[h]).map((h) => known[h]))];
+  const rest = handles.filter((h) => !known[h]).length;
+  const others = rest ? `${names.length ? ' and ' : ''}${rest} ${names.length ? 'other ' : ''}${rest === 1 ? 'person' : 'people'} whose name${rest === 1 ? '' : 's'} you have not been given` : '';
+  return `People in this chat besides you: ${names.join(', ')}${others}. Some of them may not appear in the recent messages.`;
+}
+
 const isOwnFrog = (m) => m.from === 'me' && (config().own_account || m.text.trimStart().startsWith(FROG));
 
 function addressed(m, cfg, chatCfg = {}) {
@@ -275,7 +289,8 @@ async function compose(client, chat, chatCfg, cfg, messages, targets, { dry = fa
     ...(t ? MEMORY_TOOLS : []),
     ...(canReact ? [REACT_TOOL] : []),
   ];
-  const convo = [{ role: 'user', content: `${t ? threadContext(t) + '\n\n' : ''}${transcript(messages, targets, chatCfg)}` }];
+  const who = membersLine(chat, chatCfg);
+  const convo = [{ role: 'user', content: `${t ? threadContext(t) + '\n\n' : ''}${who ? who + '\n\n' : ''}${transcript(messages, targets, chatCfg)}` }];
   let res;
   for (let i = 0; i < 8; i++) {
     res = await client.beta.messages.create({
