@@ -39,6 +39,7 @@ const DEFAULTS = {
   max_reply_chars: 900,
   web_search_max_uses: 3,      // 0 turns web search off
   triggers: ['frog', 'froggy', 'claude', FROG],
+  own_account: false,          // true when messages is signed into the frog's own account: every sent message is the frog's
   chats: {},                   // name -> { about, people: { "<handle>": "Name" } }
 };
 
@@ -55,11 +56,11 @@ function read(chat, after) {
   return out.split('\n').filter(Boolean).map((l) => JSON.parse(l));
 }
 
-const isOwnFrog = (m) => m.from === 'me' && m.text.trimStart().startsWith(FROG);
+const isOwnFrog = (m) => m.from === 'me' && (config().own_account || m.text.trimStart().startsWith(FROG));
 
 function addressed(m, cfg) {
   if (m.reaction || isOwnFrog(m) || !m.text) return false;
-  if (m.reply_to && m.reply_to.trimStart().startsWith(FROG)) return true;
+  if (m.reply_to && (cfg.own_account ? m.reply_to_me : m.reply_to.trimStart().startsWith(FROG))) return true;
   return cfg.triggers.some((t) => {
     if (!/^[\p{L}\p{N}]+$/u.test(t)) return m.text.includes(t);   // emoji and the like
     return new RegExp(`(^|[^\\p{L}\\p{N}])${t}([^\\p{L}\\p{N}]|$)`, 'iu').test(m.text);
@@ -82,7 +83,9 @@ function namer(chatCfg) {
 function systemPrompt(chat, chatCfg, cfg) {
   const owner = chatCfg.owner || 'Leo';
   return [
-    `You are "the frog": Claude, an AI model made by Anthropic, answering in an iMessage group chat on behalf of ${owner}, who set this up. Your messages are sent from ${owner}'s own account with a ${FROG} added in front automatically, which is how people know it is you and not ${owner}. Never write the ${FROG} yourself.`,
+    cfg.own_account
+      ? `You are "the frog": Claude, an AI model made by Anthropic, taking part in an iMessage group chat. ${owner} set you up and added you; you have your own account in the chat, separate from ${owner}'s.`
+      : `You are "the frog": Claude, an AI model made by Anthropic, answering in an iMessage group chat on behalf of ${owner}, who set this up. Your messages are sent from ${owner}'s own account with a ${FROG} added in front automatically, which is how people know it is you and not ${owner}. Never write the ${FROG} yourself.`,
     chatCfg.about ? `About this chat: ${chatCfg.about}` : '',
     `Each request gives you the recent messages as a transcript and tells you which messages were addressed to you. Write one reply to those.`,
     `How to reply: this is a text thread among friends, so write the way a person texts. Usually one to three short sentences; never more than ${cfg.max_reply_chars} characters. Plain text only: no markdown, no headings, no bullet lists, no links unless a link is the answer. Emoji are fine in moderation. Match the tone of the chat. Say plainly when you don't know.`,
@@ -98,7 +101,7 @@ function transcript(messages, targets, chatCfg) {
   const ids = new Set(targets.map((m) => m.id));
   const lines = messages.filter((m) => !m.reaction && (m.text || m.attachments)).map((m) => {
     let t = m.text || '';
-    if (isOwnFrog(m)) t = t.trimStart().slice(FROG.length).trimStart();
+    if (isOwnFrog(m) && t.trimStart().startsWith(FROG)) t = t.trimStart().slice(FROG.length).trimStart();
     if (m.attachments) t = `${t} [${m.attachments} photo/attachment]`.trim();
     const re = m.reply_to ? ` (replying to: "${m.reply_to.slice(0, 80)}")` : '';
     return `${ids.has(m.id) ? '>> ' : '   '}${name(m)}${re}: ${t}`;

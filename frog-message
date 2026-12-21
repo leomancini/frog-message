@@ -1,7 +1,9 @@
 #!/bin/zsh
 # frog-message — send a text from this mac over imessage (Messages.app),
 # whatsapp (WhatsApp.app) or telegram (Telegram.app).
-# every message goes out with 🐸 in front of it.
+# every message goes out with 🐸 in front of it, unless that is switched off for
+# a platform in ~/.config/frog-message/settings (e.g. `imessage_prefix = off`,
+# for when messages is signed into an account of the frog's own).
 #
 #   frog-message <recipient> <text>...   send a text (the words are joined with spaces)
 #   frog-message <recipient> -           read the text from stdin
@@ -27,7 +29,7 @@ RECIPIENTS="$HOME/.config/frog-message/recipients"
 CHANNELS="${SCRIPT:h}/channels"
 FROG="🐸"
 
-usage() { sed -n '2,21p' "$SCRIPT" | sed 's/^# \{0,1\}//' >&2; exit 1; }
+usage() { sed -n '2,23p' "$SCRIPT" | sed 's/^# \{0,1\}//' >&2; exit 1; }
 die() { echo "frog-message: $*" >&2; exit 1; }
 saved() { grep -v '^[[:space:]]*\(#\|$\)' "$RECIPIENTS" 2>/dev/null; }
 
@@ -56,7 +58,6 @@ text="${text##[[:space:]]#}"; text="${text%%[[:space:]]#}"
 # one frog, always: drop any the caller already put in front, then add ours
 while [[ "$text" == "$FROG"* ]]; do text="${text#$FROG}"; text="${text##[[:space:]]#}"; done
 [[ -n "$text" ]] || die "nothing to say. nothing was sent."
-text="$FROG $text"
 fi
 
 # --- resolve recipient ---
@@ -99,6 +100,12 @@ elif [[ "$target" == [a-zA-Z]##:* ]]; then
   die "'$who' points at an app frog-message doesn't send to. nothing was sent."
 elif [[ "$target" == *";+;"* ]]; then kind=chat
 else kind=person; fi
+# the frog goes in front unless switched off for this platform in the settings file
+if (( ! $#read )); then
+  platform=$kind; [[ $kind == chat || $kind == person ]] && platform=imessage
+  prefix="$(sed -n "s/^[[:space:]]*${platform}_prefix[[:space:]]*=[[:space:]]*//p" "$HOME/.config/frog-message/settings" 2>/dev/null | tail -1)"
+  [[ "${prefix:l}" == (off|no|false|0) ]] || text="$FROG $text"
+fi
 (( $#read )) && [[ $kind == whatsapp || $kind == telegram ]] && die "--read only works for imessage conversations."
 (( $#rehearse )) && [[ $kind != whatsapp && $kind != telegram ]] && die "--rehearse only applies to whatsapp and telegram recipients"
 
@@ -121,17 +128,17 @@ try:
     rows = db.execute(f"""select m.ROWID, datetime(m.date/1000000000+978307200,'unixepoch','localtime'),
         m.is_from_me, coalesce(h.id,'?'), m.text, m.attributedBody,
         (select count(*) from message_attachment_join a where a.message_id=m.ROWID),
-        m.associated_message_type, o.text, o.attributedBody, m.date/1000000000+978307200
+        m.associated_message_type, o.text, o.attributedBody, m.date/1000000000+978307200, o.is_from_me
         from message m left join message o on o.guid=m.thread_originator_guid join chat_message_join j on j.message_id=m.ROWID join chat c on c.ROWID=j.chat_id
         left join handle h on h.ROWID=m.handle_id
         where {col}=? and m.ROWID>? order by m.ROWID desc limit ?""", (target, after, 200 if after else 20)).fetchall()
 except sqlite3.Error as e:
     sys.exit(f"frog-message: couldn't read the messages database ({e}). the terminal needs full disk access.")
-for rid, when, mine, who, text, blob, files, assoc, otext, oblob, epoch in reversed(rows):
+for rid, when, mine, who, text, blob, files, assoc, otext, oblob, epoch, omine in reversed(rows):
     if as_json:
         print(json.dumps({"id": rid, "time": epoch, "from": "me" if mine else who,
             "text": body(text, blob).replace("\ufffc", "").strip(), "attachments": files,
-            "reaction": bool(assoc), "reply_to": body(otext, oblob).replace("\ufffc", "").strip() or None}, ensure_ascii=False))
+            "reaction": bool(assoc), "reply_to": body(otext, oblob).replace("\ufffc", "").strip() or None, "reply_to_me": bool(omine)}, ensure_ascii=False))
         continue
     t = body(text, blob).replace("\ufffc", "").strip().replace("\n", " / ")
     if files: t = (t + " " if t else "") + f"[{files} attachment{'s' if files > 1 else ''}]"
