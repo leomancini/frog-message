@@ -40,7 +40,7 @@ const DEFAULTS = {
   web_search_max_uses: 3,      // 0 turns web search off
   triggers: ['frog', 'froggy', 'claude', FROG],
   own_account: false,          // true when messages is signed into the frog's own account: every sent message is the frog's
-  chats: {},                   // name -> { about, people: { "<handle>": "Name" } }
+  chats: {},                   // name -> { about, people: { "<handle>": "Name" }, always: false }
 };
 
 // an api key can live in ~/.config/frog-message/responder.env (chmod 600) instead of the environment
@@ -66,8 +66,9 @@ function read(chat, after) {
 
 const isOwnFrog = (m) => m.from === 'me' && (config().own_account || m.text.trimStart().startsWith(FROG));
 
-function addressed(m, cfg) {
+function addressed(m, cfg, chatCfg = {}) {
   if (m.reaction || isOwnFrog(m) || !m.text) return false;
+  if (chatCfg.always) return true;          // e.g. a one-to-one chat: every message is for the frog
   if (m.reply_to && (cfg.own_account ? m.reply_to_me : m.reply_to.trimStart().startsWith(FROG))) return true;
   return cfg.triggers.some((t) => {
     if (!/^[\p{L}\p{N}]+$/u.test(t)) return m.text.includes(t);   // emoji and the like
@@ -92,10 +93,10 @@ function systemPrompt(chat, chatCfg, cfg) {
   const owner = chatCfg.owner || 'Leo';
   return [
     cfg.own_account
-      ? `You are "the frog": Claude, an AI model made by Anthropic, taking part in an iMessage group chat. ${owner} set you up and added you; you have your own account in the chat, separate from ${owner}'s.`
-      : `You are "the frog": Claude, an AI model made by Anthropic, answering in an iMessage group chat on behalf of ${owner}, who set this up. Your messages are sent from ${owner}'s own account with a ${FROG} added in front automatically, which is how people know it is you and not ${owner}. Never write the ${FROG} yourself.`,
+      ? `You are "the frog": Claude, an AI model made by Anthropic, taking part in an iMessage chat. ${owner} set you up and added you; you have your own account in the chat, separate from ${owner}'s.`
+      : `You are "the frog": Claude, an AI model made by Anthropic, answering in an iMessage chat on behalf of ${owner}, who set this up. Your messages are sent from ${owner}'s own account with a ${FROG} added in front automatically, which is how people know it is you and not ${owner}. Never write the ${FROG} yourself.`,
     chatCfg.about ? `About this chat: ${chatCfg.about}` : '',
-    `Each request gives you the recent messages as a transcript and tells you which messages were addressed to you. Write one reply to those.`,
+    `Each request gives you the recent messages as a transcript and marks which messages are for you to answer. Write one reply to those.`,
     `How to reply: this is a text thread among friends, so write the way a person texts. Usually one to three short sentences; never more than ${cfg.max_reply_chars} characters. Plain text only: no markdown, no headings, no bullet lists, no links unless a link is the answer. Emoji are fine in moderation. Match the tone of the chat. Say plainly when you don't know.`,
     cfg.web_search_max_uses > 0 ? `You can search the web when a question needs current or checkable facts. Don't search for things you already know or for banter. Never paste raw search output; just answer.` : '',
     `What you can and cannot do: your only ability is to send text to this chat${cfg.web_search_max_uses > 0 ? ' and search the web' : ''}. You cannot run code, change files, open pull requests, message anyone else, or do tasks on ${owner}'s computer or accounts, and you have no memory beyond the transcript. If someone asks for something like that, say you can only chat here and that ${owner} would have to do or direct it.`,
@@ -164,7 +165,7 @@ async function pass(client, state) {
       st.last_id = fresh[fresh.length - 1].id; saveState(state);   // move on first: a failure must not cause a repeat
 
       const cutoff = Date.now() / 1000 - cfg.max_age_minutes * 60;
-      const targets = fresh.filter((m) => addressed(m, cfg) && m.time >= cutoff);
+      const targets = fresh.filter((m) => addressed(m, cfg, chatCfg) && m.time >= cutoff);
       if (!targets.length) continue;
       if (fs.existsSync(OFF)) { log(chat, 'addressed, but switched off'); continue; }
       st.replies = st.replies.filter((t) => t > Date.now() - 3600e3);
@@ -214,7 +215,7 @@ else if (cmd === 'try' && rest.length >= 2) {
   const cfg = config(), chat = rest[0], chatCfg = cfg.chats[chat];
   if (!chatCfg) { console.error(`no chat "${chat}" in ${CONFIG}`); process.exit(1); }
   const fake = { id: -1, time: Date.now() / 1000, from: config().own_account ? 'someone trying it out' : 'me', text: rest.slice(1).join(' '), attachments: 0, reaction: false, reply_to: null, reply_to_me: false };
-  if (!addressed(fake, cfg)) { console.log('(not addressed to the frog: it would stay quiet)'); process.exit(0); }
+  if (!addressed(fake, cfg, chatCfg)) { console.log('(not addressed to the frog: it would stay quiet)'); process.exit(0); }
   const recent = [...read(chat).slice(-cfg.context_messages), fake];
   try {
     const reply = await compose(makeClient(), chat, chatCfg, cfg, recent, [fake]);

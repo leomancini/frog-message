@@ -8,6 +8,12 @@
       "owner": "Your Name",
       "about": "a sentence or two about this chat and its tone",
       "people": { "+15555550123": "Someone", "pal@example.com": "Pal" }
+    },
+    "someone": {
+      "owner": "Your Name",
+      "always": true,
+      "about": "a one-to-one chat: with always, every message gets an answer",
+      "people": { "+15555550123": "Someone" }
     }
   }
 }
