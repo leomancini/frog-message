@@ -26,7 +26,7 @@ case "$1" in
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>$label</string>
-  <key>ProgramArguments</key><array><string>${0:A}</string><string>run</string></array>
+  <key>ProgramArguments</key><array><string>$node</string><string>$here/responder/responder.mjs</string><string>run</string></array>
   <key>EnvironmentVariables</key><dict><key>PATH</key><string>${node:h}:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin</string></dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -36,7 +36,8 @@ case "$1" in
 </dict></plist>
 PL
     launchctl bootout "gui/$UID/$label" 2>/dev/null
-    launchctl bootstrap "gui/$UID" "$plist" && echo "started. log: $logf" ;;
+    launchctl bootstrap "gui/$UID" "$plist" && echo "started. log: $logf"
+    echo "note: launchd runs $node directly; it needs full disk access (system settings > privacy & security) to read messages." ;;
   stop)
     launchctl bootout "gui/$UID/$label" 2>/dev/null; rm -f "$plist"; echo "stopped" ;;
   status)

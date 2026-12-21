@@ -43,6 +43,14 @@ const DEFAULTS = {
   chats: {},                   // name -> { about, people: { "<handle>": "Name" } }
 };
 
+// an api key can live in ~/.config/frog-message/responder.env (chmod 600) instead of the environment
+try {
+  for (const line of fs.readFileSync(path.join(DIR, 'responder.env'), 'utf8').split('\n')) {
+    const m = line.match(/^\s*(?:export\s+)?([A-Z_][A-Z0-9_]*)\s*=\s*(.*?)\s*$/);
+    if (m && !process.env[m[1]]) process.env[m[1]] = m[2].replace(/^(['"])(.*)\1$/, '$2');
+  }
+} catch {}
+
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 const readJSON = (f, fallback) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return fallback; } };
 const config = () => ({ ...DEFAULTS, ...readJSON(CONFIG, {}) });
@@ -205,12 +213,12 @@ else if (cmd === 'status') {
 else if (cmd === 'try' && rest.length >= 2) {
   const cfg = config(), chat = rest[0], chatCfg = cfg.chats[chat];
   if (!chatCfg) { console.error(`no chat "${chat}" in ${CONFIG}`); process.exit(1); }
-  const fake = { id: -1, time: Date.now() / 1000, from: 'me', text: rest.slice(1).join(' '), attachments: 0, reaction: false, reply_to: null };
+  const fake = { id: -1, time: Date.now() / 1000, from: config().own_account ? 'someone trying it out' : 'me', text: rest.slice(1).join(' '), attachments: 0, reaction: false, reply_to: null, reply_to_me: false };
   if (!addressed(fake, cfg)) { console.log('(not addressed to the frog: it would stay quiet)'); process.exit(0); }
   const recent = [...read(chat).slice(-cfg.context_messages), fake];
   try {
     const reply = await compose(makeClient(), chat, chatCfg, cfg, recent, [fake]);
-    console.log(reply ? `${FROG} ${reply}` : '(it would stay quiet)');
+    console.log(reply ? reply : '(it would stay quiet)');
   } catch (e) { console.error(`frog-responder: ${describe(e)}`); process.exit(1); }
 }
 else if (cmd === 'once' || cmd === 'run') {
