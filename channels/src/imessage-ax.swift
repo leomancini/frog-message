@@ -133,8 +133,14 @@ func lookForBubble() -> AXUIElement? {
   guard let t = first(all(window()), id: "TranscriptCollectionView") else { return nil }
   return all(t).filter { ["Sticker", "BigEmojiIdentifier"].contains(s($0, "AXIdentifier")) }.last(where: { let d = s($0, kAXDescriptionAttribute); return !d.hasPrefix("Your ") && d.contains(", " + wantKey) })
 }
+// only bubbles on screen exist for accessibility, and the transcript doesn't always follow
+// new messages (after an inline reply it stays where it was), so go to the bottom first
+func scrollToBottom() {
+  guard let t = first(all(window()), id: "TranscriptCollectionView") else { return }
+  for _ in 0..<4 { AXUIElementPerformAction(t, "AXScrollDownByPage" as CFString); usleep(150_000) }
+}
 var found: AXUIElement?
-for _ in 0..<24 { found = lookForBubble(); if found != nil { break }; usleep(500_000) }
+for i in 0..<24 { if i % 4 == 0 { scrollToBottom() }; found = lookForBubble(); if found != nil { break }; usleep(500_000) }
 guard let bubble = found else { die("couldn't find that message on screen") }
 
 if replying {
@@ -166,6 +172,7 @@ if replying {
   for _ in 0..<40 { usleep(250_000); if sql("select count(*) from message where ROWID>\(before) and is_from_me=1 and thread_originator_guid\(target.isEmpty ? " is not null" : "='\(target)'")") != "0" { sent = true; break } }
   if !sent { AXUIElementSetAttributeValue(box, kAXValueAttribute as CFString, "" as CFString) }
   dismiss()
+  usleep(600_000); scrollToBottom()      // closing the reply view leaves the transcript where it was; later messages would be off screen
   guard sent else { die("the reply doesn't show as sent", 5) }
   print("ok"); exit(0)
 }
