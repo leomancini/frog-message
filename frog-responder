@@ -1,0 +1,49 @@
+#!/bin/zsh
+# frog-responder — answers chosen imessage chats through the claude api when
+# the frog is addressed. see responder/responder.mjs.
+#
+#   frog-responder start | stop     run it in the background (launchd) / stop it
+#   frog-responder off | on         kill switch: stop / resume replies without stopping the service
+#   frog-responder status           what it's watching, replies this hour, last log lines
+#   frog-responder try <chat> <text>    show what it would say; sends nothing
+#   frog-responder run | once       run in this terminal
+here="${0:A:h}"
+label="gd.leo.frog-responder"
+plist="$HOME/Library/LaunchAgents/$label.plist"
+logf="$HOME/Library/Logs/frog-responder.log"
+node="$(command -v node)"
+[[ -x "$node" ]] || node="$(print -l $HOME/.nvm/versions/node/*/bin/node(N) | tail -1)"
+[[ -x "$node" ]] || { echo "frog-responder: node not found" >&2; exit 1; }
+# an api key can live here (chmod 600) instead of the environment
+envf="$HOME/.config/frog-message/responder.env"
+[[ -f "$envf" ]] && { set -a; source "$envf"; set +a; }
+
+case "$1" in
+  start)
+    mkdir -p "${plist:h}" "${logf:h}"
+    cat > "$plist" <<PL
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$label</string>
+  <key>ProgramArguments</key><array><string>${0:A}</string><string>run</string></array>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>${node:h}:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>StandardOutPath</key><string>$logf</string>
+  <key>StandardErrorPath</key><string>$logf</string>
+</dict></plist>
+PL
+    launchctl bootout "gui/$UID/$label" 2>/dev/null
+    launchctl bootstrap "gui/$UID" "$plist" && echo "started. log: $logf" ;;
+  stop)
+    launchctl bootout "gui/$UID/$label" 2>/dev/null; rm -f "$plist"; echo "stopped" ;;
+  status)
+    launchctl print "gui/$UID/$label" >/dev/null 2>&1 && echo "service: running" || echo "service: not running"
+    "$node" "$here/responder/responder.mjs" status
+    [[ -f "$logf" ]] && { echo "--- last log lines"; tail -5 "$logf"; } ;;
+  off|on|try|run|once)
+    exec "$node" "$here/responder/responder.mjs" "$@" ;;
+  *) sed -n '2,10p' "${0:A}" | sed 's/^# \{0,1\}//' >&2; exit 1 ;;
+esac
