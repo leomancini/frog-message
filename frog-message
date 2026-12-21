@@ -128,17 +128,24 @@ try:
     rows = db.execute(f"""select m.ROWID, datetime(m.date/1000000000+978307200,'unixepoch','localtime'),
         m.is_from_me, coalesce(h.id,'?'), m.text, m.attributedBody,
         (select count(*) from message_attachment_join a where a.message_id=m.ROWID),
-        m.associated_message_type, o.text, o.attributedBody, m.date/1000000000+978307200, o.is_from_me
-        from message m left join message o on o.guid=m.thread_originator_guid join chat_message_join j on j.message_id=m.ROWID join chat c on c.ROWID=j.chat_id
+        m.associated_message_type, o.text, o.attributedBody, m.date/1000000000+978307200, o.is_from_me,
+        m.associated_message_emoji, t.ROWID, t.text, t.attributedBody, t.is_from_me
+        from message m left join message o on o.guid=m.thread_originator_guid
+        left join message t on m.associated_message_type>=2000 and t.guid = case when m.associated_message_guid like 'bp:%' then substr(m.associated_message_guid, 4) else substr(m.associated_message_guid, instr(m.associated_message_guid, '/') + 1) end
+        join chat_message_join j on j.message_id=m.ROWID join chat c on c.ROWID=j.chat_id
         left join handle h on h.ROWID=m.handle_id
         where {col}=? and m.ROWID>? order by m.ROWID desc limit ?""", (target, after, 200 if after else 20)).fetchall()
 except sqlite3.Error as e:
     sys.exit(f"frog-message: couldn't read the messages database ({e}). the terminal needs full disk access.")
-for rid, when, mine, who, text, blob, files, assoc, otext, oblob, epoch, omine in reversed(rows):
+KINDS = {0: 'heart', 1: 'thumbs-up', 2: 'thumbs-down', 3: 'haha', 4: 'exclamation', 5: 'question', 7: 'sticker'}
+for rid, when, mine, who, text, blob, files, assoc, otext, oblob, epoch, omine, emoji, tid, ttext, tblob, tmine in reversed(rows):
     if as_json:
         print(json.dumps({"id": rid, "time": epoch, "from": "me" if mine else who,
             "text": body(text, blob).replace("\ufffc", "").strip(), "attachments": files,
-            "reaction": bool(assoc), "reply_to": body(otext, oblob).replace("\ufffc", "").strip() or None, "reply_to_me": bool(omine)}, ensure_ascii=False))
+            "reaction": bool(assoc), "reply_to": body(otext, oblob).replace("\ufffc", "").strip() or None, "reply_to_me": bool(omine),
+            # for a reaction: which one, whether it was taken off, and the message it is on
+            **({"reaction_kind": emoji if assoc % 1000 == 6 else KINDS.get(assoc % 1000, "other"), "reaction_removed": assoc >= 3000,
+                "reaction_to_id": tid, "reaction_to": body(ttext, tblob).replace("\ufffc", "").strip() or None, "reaction_to_me": bool(tmine)} if assoc and assoc >= 2000 else {})}, ensure_ascii=False))
         continue
     t = body(text, blob).replace("\ufffc", "").strip().replace("\n", " / ")
     if files: t = (t + " " if t else "") + f"[{files} attachment{'s' if files > 1 else ''}]"

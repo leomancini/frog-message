@@ -122,6 +122,7 @@ function runReact(chatCfg, messages, input, dry) {
   const m = messages.find((x) => x.id === input.message_id);
   if (!m) return `error: no message [${input.message_id}] in the transcript`;
   if (m.from === 'me') return 'error: that is one of your own messages';
+  if (m.reaction) return 'error: that is a reaction, not a message';
   if (!m.text) return 'error: that message has no text to find it by';
   const reaction = String(input.reaction ?? '').trim();
   if (!REACTIONS.includes(reaction) && !(EMOJI.test(reaction) && [...new Intl.Segmenter().segment(reaction)].length === 1)) return 'error: reaction must be one of the six names or a single emoji';
@@ -202,7 +203,10 @@ function read(chat, after) {
 const isOwnFrog = (m) => m.from === 'me' && (config().own_account || m.text.trimStart().startsWith(FROG));
 
 function addressed(m, cfg, chatCfg = {}) {
-  if (m.reaction || isOwnFrog(m) || !m.text) return false;
+  if (isOwnFrog(m)) return false;
+  // a reaction someone put on one of the frog's messages is addressed to it (taking one off is not)
+  if (m.reaction) return !!cfg.reactions && !!m.reaction_kind && !m.reaction_removed && (cfg.own_account ? !!m.reaction_to_me : String(m.reaction_to || '').trimStart().startsWith(FROG));
+  if (!m.text) return false;
   if (chatCfg.always) return true;          // e.g. a one-to-one chat: every message is for the frog
   if (m.reply_to && (cfg.own_account ? m.reply_to_me : m.reply_to.trimStart().startsWith(FROG))) return true;
   return cfg.triggers.some((t) => {
@@ -235,6 +239,7 @@ function systemPrompt(chat, chatCfg, cfg) {
     `Each request gives you the recent messages as a transcript and marks which messages are for you to answer. Write one reply to those.`,
     `How to reply: this is a text thread among friends, so write the way a person texts. Usually one to three short sentences; never more than ${cfg.max_reply_chars} characters. Plain text only: no markdown, no headings, no bullet lists, no links unless a link is the answer. Emoji are fine in moderation, but leave the frog emoji out of what you type (as a tapback it is fine). Don't explain this or any other rule in the chat. Match the tone of the chat. Say plainly when you don't know. What you write is sent exactly as written, so write only the finished message: work out the answer first, and never restate or correct yourself part-way through.`,
     `Type in all lowercase, the way people text: no capital at the start of a sentence, lowercase "i", lowercase names. The exceptions keep their capitals: abbreviations and acronyms are always written in capitals (NASA, NYC, API, AM/PM, EST), and so is code and anything case-sensitive such as a link. Everything else, including what an acronym stands for, is lowercase. These are just how you write: never mention or apologise for them, and don't comment on earlier messages of yours that were written differently.`,
+    cfg.reactions ? `People can put reactions on your messages, and you see them in the transcript. When a line marked >> is a reaction, someone reacted to something you said. Almost always that needs nothing back: answer with exactly NO_REPLY. Write a reply only when the reaction itself asks for one, for example a question mark on something you said (they are confused: clarify briefly) or a thumbs down on a suggestion (offer an alternative or ask what was off). Never thank people for reactions, never comment on them, and never react to a reaction.` : '',
     canReact ? `You can also add a tapback to someone's message with the react tool. Use one when a reaction says enough on its own (an acknowledgement, a laugh, agreement). If the reaction is your whole response, call react and then answer with exactly NO_REPLY; don't also type what the reaction already says. A message that only needs acknowledging (thanks, ok, a joke that landed) should get a tapback, not silence.` : '',
     cfg.web_search_max_uses > 0 ? `You can search the web when a question needs current or checkable facts. Don't search for things you already know or for banter. Never paste raw search output; just answer.` : '',
     `What you can and cannot do: your only abilities are to send text to this chat${cfg.web_search_max_uses > 0 ? ', search the web' : ''}${cfg.memory ? ', keep notes about this thread, and set reminders that are delivered to this chat' : ''}${canReact ? ', and add tapbacks to messages here' : ''}. You cannot run code, change files, open pull requests, message anyone else, or do tasks on ${owner}'s computer or accounts${cfg.memory ? '' : ', and you have no memory beyond the transcript'}. If someone asks for something like that, say you can only chat here and that ${owner} would have to do or direct it.`,
@@ -247,14 +252,19 @@ function systemPrompt(chat, chatCfg, cfg) {
 function transcript(messages, targets, chatCfg) {
   const name = namer(chatCfg);
   const ids = new Set(targets.map((m) => m.id));
-  const lines = messages.filter((m) => !m.reaction && (m.text || m.attachments)).map((m) => {
+  const lines = messages.filter((m) => (m.reaction ? m.reaction_kind : (m.text || m.attachments))).map((m) => {
+    if (m.reaction) {     // shown as an event, not as something said
+      const on = m.reaction_to_me && m.from !== 'me' ? 'your message' : 'the message';
+      const what = m.reaction_to ? ` "${noFrog(m.reaction_to).slice(0, 80)}"` : '';
+      return `${ids.has(m.id) ? '>> ' : '   '}(${isOwnFrog(m) ? 'you' : name(m)} ${m.reaction_removed ? 'took the' : 'put a'} ${m.reaction_kind} reaction ${m.reaction_removed ? 'off' : 'on'} ${on}${what})`;
+    }
     let t = m.text || '';
     if (isOwnFrog(m) && t.trimStart().startsWith(FROG)) t = t.trimStart().slice(FROG.length).trimStart();
     if (m.attachments) t = `${t} [${m.attachments} photo/attachment]`.trim();
     const re = m.reply_to ? ` (replying to: "${m.reply_to.slice(0, 80)}")` : '';
     return `${ids.has(m.id) ? '>> ' : '   '}[${m.id}] ${name(m)}${re}: ${t}`;
   });
-  return `Recent messages in the chat, oldest first, each with its number in square brackets. Lines marked >> were addressed to you and are the ones to answer.\n\n<transcript>\n${lines.join('\n')}\n</transcript>`;
+  return `Recent messages in the chat, oldest first, each with its number in square brackets. Lines marked >> were addressed to you and are the ones to answer. Lines in round brackets are reactions (tapbacks), not messages.\n\n<transcript>\n${lines.join('\n')}\n</transcript>`;
 }
 
 async function compose(client, chat, chatCfg, cfg, messages, targets, { dry = false } = {}) {
@@ -386,8 +396,15 @@ else if (cmd === 'try' && rest.length >= 2) {
   const cfg = config(), chat = rest[0], chatCfg = cfg.chats[chat];
   if (!chatCfg) { console.error(`no chat "${chat}" in ${CONFIG}`); process.exit(1); }
   const fake = { id: -1, time: Date.now() / 1000, from: config().own_account ? (Object.entries(chatCfg.people || {}).find(([, n]) => n === (chatCfg.owner || 'Leo'))?.[0] ?? 'someone trying it out') : 'me', text: rest.slice(1).join(' '), attachments: 0, reaction: false, reply_to: null, reply_to_me: false };
-  if (!addressed(fake, cfg, chatCfg)) { console.log('(not addressed to the frog: it would stay quiet)'); process.exit(0); }
   const before = read(chat).slice(-cfg.context_messages);
+  // `try <chat> reaction:<kind>` pretends someone put that reaction on the frog's latest message
+  const rk = /^reaction:(.+)$/.exec(fake.text.trim());
+  if (rk) {
+    const mine = [...before].reverse().find((m) => m.from === 'me' && !m.reaction && m.text);
+    if (!mine) { console.error('the frog has no message in this chat to react to'); process.exit(1); }
+    Object.assign(fake, { text: '', reaction: true, reaction_kind: rk[1], reaction_removed: false, reaction_to_id: mine.id, reaction_to: mine.text, reaction_to_me: true });
+  }
+  if (!addressed(fake, cfg, chatCfg)) { console.log('(not addressed to the frog: it would stay quiet)'); process.exit(0); }
   fake.id = (before.length ? before[before.length - 1].id : 0) + 1;
   const recent = [...before, fake];
   try {
