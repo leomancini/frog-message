@@ -112,19 +112,21 @@ const MEMORY_TOOLS = [
 const IMESSAGE_AX = path.join(HERE, '..', 'channels', 'imessage-ax');
 const REACTIONS = ['heart', 'thumbs-up', 'thumbs-down', 'haha', 'exclamation', 'question'];
 const REACT_TOOL = { name: 'react', strict: true,
-  description: 'Add an iMessage tapback (a small reaction on the bubble) to one message in this chat, the way a person would instead of, or as well as, typing a reply. Good for acknowledging something, agreeing, or laughing, when words would add nothing. Only messages from other people can be reacted to.',
+  description: 'Add an iMessage tapback (a small reaction on the bubble: one of the classic six, or any emoji) to one message in this chat, the way a person would instead of, or as well as, typing a reply. Good for acknowledging something, agreeing, or laughing, when words would add nothing. Only messages from other people can be reacted to.',
   input_schema: { type: 'object', additionalProperties: false, required: ['message_id', 'reaction'], properties: {
     message_id: { type: 'integer', description: 'The number in square brackets at the start of the message line in the transcript.' },
-    reaction: { type: 'string', enum: REACTIONS, description: 'heart = love it, thumbs-up = yes/agreed/got it, thumbs-down = no/disagree, haha = that was funny, exclamation = emphasis or surprise, question = confused.' } } } };
+    reaction: { type: 'string', description: 'Either one of the six classic tapbacks, by name (heart = love it, thumbs-up = yes/agreed/got it, thumbs-down = no/disagree, haha = that was funny, exclamation = emphasis or surprise, question = confused), or any single emoji, written as the emoji itself. The classic six always work. An emoji usually works but not always: if it fails you are told, and can use a classic one instead.' } } } };
+const EMOJI = /^(?:\p{Extended_Pictographic}|\p{Regional_Indicator}{2})[\p{Emoji_Modifier}\uFE0F\u200D\p{Extended_Pictographic}]*$/u;
 
 function runReact(chatCfg, messages, input, dry) {
   const m = messages.find((x) => x.id === input.message_id);
   if (!m) return `error: no message [${input.message_id}] in the transcript`;
   if (m.from === 'me') return 'error: that is one of your own messages';
   if (!m.text) return 'error: that message has no text to find it by';
-  if (!REACTIONS.includes(input.reaction)) return 'error: unknown reaction';
+  const reaction = String(input.reaction ?? '').trim();
+  if (!REACTIONS.includes(reaction) && !(EMOJI.test(reaction) && [...new Intl.Segmenter().segment(reaction)].length === 1)) return 'error: reaction must be one of the six names or a single emoji';
   if (dry) return 'reacted (dry run: nothing was sent)';
-  try { execFileSync(IMESSAGE_AX, ['react', chatCfg.title, m.text, input.reaction], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); return 'reacted'; }
+  try { execFileSync(IMESSAGE_AX, ['react', chatCfg.title, m.text, reaction], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 }); return 'reacted'; }
   catch (e) { return `error: ${String(e.stderr || e.message).trim().replace(/^imessage-ax: /, '')}`; }
 }
 
