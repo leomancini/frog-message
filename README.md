@@ -50,6 +50,8 @@ give a chat a `"title"` in the config (the name messages shows for it) and the b
 
 replies are kept short: each message about `max_message_chars` (110) characters, and a longer answer goes out as up to `max_messages` (4) separate messages instead of one long one.
 
+when it starts on a message it marks that conversation read (`mark_read`, on by default; `imessage-ax mark-read <conversation name>`), so if messages has "send read receipts" on, "read" shows when the bot actually picks the message up. imessage only shows read receipts in one-to-one chats, not groups.
+
 on every request it is told who is in the chat, by name only: members with a name under `people` in the config are listed, anyone else is only counted, and numbers and emails are never passed on. the list is read fresh each time, so a chat it is added to, or a change in members, needs no setup.
 
 it also sees reactions other people put on messages: they appear in the transcript it reads, and a reaction on one of the bot's own messages counts as addressing it. it is told that almost all of them need nothing back, and to answer only when the reaction asks for it (a question mark, a thumbs down). `frog-responder try <chat> reaction:<kind>` shows what it would do. `frog-message --read --json` reports, for a reaction, `reaction_kind`, `reaction_removed`, `reaction_to_id`, `reaction_to` and `reaction_to_me`.

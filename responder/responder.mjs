@@ -45,6 +45,7 @@ const DEFAULTS = {
   max_reply_chars: 450,        // hard cap on a whole reply, all its messages together
   web_search_max_uses: 5,      // 0 turns web search off
   triggers: ['frog', 'froggy', 'claude', FROG],
+  mark_read: true,             // mark the conversation read at the moment the bot starts on a message (sends a read receipt where messages has those on)
   reactions: true,             // tapbacks, for chats that give the `title` messages shows for them
   memory: true,                // per-thread notes and reminders, kept on disk
   max_notes: 60,               // per thread
@@ -365,6 +366,11 @@ async function pass(client, state) {
       st.replies = st.replies.filter((t) => t > Date.now() - 3600e3);
       if (st.replies.length >= cfg.max_replies_per_hour) { log(chat, 'addressed, but at the hourly limit'); continue; }
 
+      // "read" should mean the bot has actually picked the message up, so mark it now, not when it arrived
+      if (cfg.mark_read && chatCfg.title && fs.existsSync(IMESSAGE_AX)) {
+        try { execFileSync(IMESSAGE_AX, ['mark-read', chatCfg.title], { stdio: 'ignore', timeout: 10000 }); }
+        catch (e) { log(chat, "couldn't mark the conversation read:", e.message.split('\n')[0]); }
+      }
       const recent = read(chat).slice(-cfg.context_messages);
       const reply = await compose(client, chat, chatCfg, cfg, recent, targets);
       if (!reply) { log(chat, 'no reply for', targets.map((m) => m.id).join(',')); continue; }

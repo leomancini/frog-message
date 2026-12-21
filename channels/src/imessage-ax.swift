@@ -2,6 +2,7 @@
 //   imessage-ax react <conversation name> <message text> <reaction>
 //   imessage-ax clear-draft
 //   imessage-ax request-access
+//   imessage-ax mark-read <conversation name>
 // <conversation name> is the name Messages shows for the chat (a group's name, or
 // a person's name). <message text> is the start of the message to react to; the
 // newest message from someone else that matches is used. <reaction> is one of:
@@ -51,6 +52,15 @@ if a.count == 2 && a[1] == "request-access" {      // asks macos for the two per
 if a.count == 2 && a[1] == "clear-draft" {
   guard let box = first(all(window()), id: "messageBodyField") else { die("no message box") }
   exit(AXUIElementSetAttributeValue(box, kAXValueAttribute as CFString, "" as CFString) == .success ? 0 : 3)
+}
+if a.count == 3 && a[1] == "mark-read" {
+  // marks a conversation read from its row in the list, without opening it or bringing messages forward.
+  // if read receipts are on for that conversation, this is the moment the other person sees "read"
+  guard let list = first(all(window()), id: "ConversationList") else { die("no conversation list") }
+  let name = clean(a[2])
+  guard let row = all(list).first(where: { let d = s($0, kAXDescriptionAttribute); return d == name || d.hasPrefix(name + ", ") }) else { die("no conversation called \"\(name)\" in the list", 4) }
+  guard let act = actions(row).first(where: { $0.hasPrefix("Name:Mark as Read\n") }) else { print("already read"); exit(0) }
+  exit(AXUIElementPerformAction(row, act as CFString) == .success ? 0 : 3)
 }
 guard a.count == 5, a[1] == "react" else { die("usage: imessage-ax react <conversation name> <message text> <reaction>", 2) }
 let conversation = clean(a[2]), wanted = clean(a[3])
@@ -118,7 +128,7 @@ closeOverlays()
 let wantKey = String(wanted.prefix(60))
 func lookForBubble() -> AXUIElement? {
   guard let t = first(all(window()), id: "TranscriptCollectionView") else { return nil }
-  return all(t).filter { ["Sticker", "BigEmojiIdentifier"].contains(s($0, "AXIdentifier")) }.last(where: { let d = s($0, kAXDescriptionAttribute); return !d.hasPrefix("Your iMessage") && d.contains(", " + wantKey) })
+  return all(t).filter { ["Sticker", "BigEmojiIdentifier"].contains(s($0, "AXIdentifier")) }.last(where: { let d = s($0, kAXDescriptionAttribute); return !d.hasPrefix("Your ") && d.contains(", " + wantKey) })
 }
 var found: AXUIElement?
 for _ in 0..<24 { found = lookForBubble(); if found != nil { break }; usleep(500_000) }
@@ -144,7 +154,7 @@ func popover() -> AXUIElement? { find { s($0, kAXRoleAttribute) == "AXPopover" }
 func typeText(_ str: String) { for ch in str { let u = Array(String(ch).utf16); post { let e = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: $0); e?.keyboardSetUnicodeString(stringLength: u.count, unicodeString: u); return e }; usleep(40_000) } }
 func currentBubble() -> AXUIElement? {
   guard let t = first(all(window()), id: "TranscriptCollectionView") else { return nil }
-  return all(t).filter { ["Sticker", "BigEmojiIdentifier"].contains(s($0, "AXIdentifier")) }.last(where: { let d = s($0, kAXDescriptionAttribute); return !d.hasPrefix("Your iMessage") && d.contains(", " + wantKey) })
+  return all(t).filter { ["Sticker", "BigEmojiIdentifier"].contains(s($0, "AXIdentifier")) }.last(where: { let d = s($0, kAXDescriptionAttribute); return !d.hasPrefix("Your ") && d.contains(", " + wantKey) })
 }
 
 let before = lastEmojiTapback().0
