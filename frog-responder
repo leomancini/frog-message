@@ -5,7 +5,8 @@
 #   frog-responder start | stop     run it in the background (launchd) / stop it
 #   frog-responder off | on         kill switch: stop / resume replies without stopping the service
 #   frog-responder status           what it's watching, replies this hour, last log lines
-#   frog-responder try <chat> <text>    show what it would say; sends nothing
+#   frog-responder try <chat> <text>    show what it would say; sends nothing, saves nothing
+#   frog-responder notes [chat]         what it remembers and the reminders it holds, per thread
 #   frog-responder run | once       run in this terminal
 here="${0:A:h}"
 label="gd.leo.frog-responder"
@@ -35,8 +36,12 @@ case "$1" in
   <key>StandardErrorPath</key><string>$logf</string>
 </dict></plist>
 PL
+    # stopping takes a moment; starting too soon fails, so wait for it to be gone and retry
     launchctl bootout "gui/$UID/$label" 2>/dev/null
-    launchctl bootstrap "gui/$UID" "$plist" && echo "started. log: $logf"
+    for i in 1 2 3 4 5 6 7 8 9 10; do launchctl print "gui/$UID/$label" >/dev/null 2>&1 || break; sleep 0.5; done
+    ok=""; for i in 1 2 3 4 5; do launchctl bootstrap "gui/$UID" "$plist" 2>/dev/null && { ok=1; break; }; sleep 1; done
+    [[ -n "$ok" ]] || { echo "frog-responder: couldn't start the service" >&2; exit 1; }
+    echo "started. log: $logf"
     echo "note: launchd runs $node directly; it needs full disk access (system settings > privacy & security) to read messages." ;;
   stop)
     launchctl bootout "gui/$UID/$label" 2>/dev/null; rm -f "$plist"; echo "stopped" ;;
@@ -44,7 +49,7 @@ PL
     launchctl print "gui/$UID/$label" >/dev/null 2>&1 && echo "service: running" || echo "service: not running"
     "$node" "$here/responder/responder.mjs" status
     [[ -f "$logf" ]] && { echo "--- last log lines"; tail -5 "$logf"; } ;;
-  off|on|try|run|once)
+  off|on|try|notes|run|once)
     exec "$node" "$here/responder/responder.mjs" "$@" ;;
-  *) sed -n '2,10p' "${0:A}" | sed 's/^# \{0,1\}//' >&2; exit 1 ;;
+  *) sed -n '2,11p' "${0:A}" | sed 's/^# \{0,1\}//' >&2; exit 1 ;;
 esac

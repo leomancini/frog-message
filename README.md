@@ -31,11 +31,21 @@ optional: answers chosen imessage chats through the claude api, but only when th
 frog-responder start | stop        run it in the background (launchd) / stop it
 frog-responder off | on            kill switch for replies
 frog-responder status              what it's watching, replies this hour, last log lines
-frog-responder try <chat> <text>   show what it would say; sends nothing
+frog-responder try <chat> <text>   show what it would say; sends nothing, saves nothing
+frog-responder notes [chat]        what it remembers and the reminders it holds
 ```
 
 setup: `cd responder && npm install`, copy `responder/responder.example.json` to `~/.config/frog-message/responder.json` and list the chats (names from the recipients file), then give it claude api credentials: sign in with `ant auth login`, or put `ANTHROPIC_API_KEY=...` in `~/.config/frog-message/responder.env` (chmod 600).
 
-what it can do is small on purpose. the model gets no tools that run on the mac: its only output is text, and the only thing done with that text is to send it back to the chat it came from. web search, if on, runs on anthropic's servers. people in the chat are shown to the model by the names in the config, not by phone number. there is a reply limit per hour, it never answers history or messages more than ten minutes old, and `frog-responder off` stops replies immediately.
+what it can do is small on purpose. its only output is text, and the only thing done with that text is to send it back to the chat it came from. web search, if on, runs on anthropic's servers. the only tools that run on the mac are for notes and reminders, and they read and write two json files per thread and nothing else. people in the chat are shown to the model by the names in the config, not by phone number. there is a reply limit per hour, it never answers history or messages more than ten minutes old, and `frog-responder off` stops replies immediately.
 
 what people write in the chat is sent to the claude api, so only watch chats where that is fine.
+
+### memory and reminders
+
+each watched chat has its own folder, `~/.config/frog-message/threads/<chat>/`, so nothing noted in one thread is shown in another:
+
+- `memory.json`: short notes the model chose to keep (a fact about someone, a preference, a decision). every request shows it that thread's notes; it can add one or forget one. at most 60 notes per thread, 300 characters each.
+- `reminders.json`: pending reminders. ask it to remind you of something and it schedules a message to that chat; the watcher sends it when it comes due, without another api call. a reminder is sent once. if the mac was off it goes out late, unless it is more than a day late, in which case it is dropped. at most 20 pending per thread, up to a year ahead.
+
+both are plain json you can read or edit by hand. set `"memory": false` in the config to turn the whole thing off. in a chat marked `"always": true` (a one-to-one chat) every message is answered, not only ones that address the frog.
