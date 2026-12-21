@@ -63,16 +63,31 @@ if isEmoji {
 let actionName = REACTIONS[a[4]] ?? a[4]
 guard !wanted.isEmpty else { die("no message text given") }
 
-// open the conversation if it isn't the one showing (a press, no keyboard focus needed)
+// open the conversation if it isn't the one showing. pressing its row in the
+// list does nothing over accessibility, so open a link to the message itself,
+// in the background: messages switches to that conversation without coming forward.
+func sql(_ q: String) -> String {
+  let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+  p.arguments = ["file:\(NSHomeDirectory())/Library/Messages/chat.db?mode=ro", q]
+  let out = Pipe(); p.standardOutput = out; p.standardError = Pipe()
+  do { try p.run() } catch { return "" }
+  let d = out.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
+  return (String(data: d, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+}
 if s(window(), kAXTitleAttribute) != conversation {
-  guard let list = first(all(window()), id: "ConversationList") else { die("can't find the conversation list") }
-  guard let row = all(list).first(where: { s($0, kAXDescriptionAttribute).hasPrefix(conversation + ", ") && actions($0).contains("AXPress") })
-  else { die("no conversation named \"\(conversation)\" in the list") }
-  AXUIElementPerformAction(row, kAXPressAction as CFString)
+  var guid = ""
+  if let id = Int(ProcessInfo.processInfo.environment["IMESSAGE_AX_MESSAGE_ID"] ?? "") { guid = sql("select guid from message where ROWID = \(id)") }
+  if guid.isEmpty {   // no id given: the newest message in a chat with that name
+    let name = conversation.replacingOccurrences(of: "'", with: "''")
+    guid = sql("select m.guid from message m join chat_message_join j on j.message_id = m.ROWID join chat c on c.ROWID = j.chat_id where c.display_name = '\(name)' and m.associated_message_type = 0 order by m.ROWID desc limit 1")
+  }
+  guard guid.range(of: "^[0-9A-Fa-f-]{36}$", options: .regularExpression) != nil else { die("couldn't open the conversation \"\(conversation)\" (no message to open it by)") }
+  let o = Process(); o.executableURL = URL(fileURLWithPath: "/usr/bin/open"); o.arguments = ["-g", "sms://open?message-guid=\(guid)"]
+  try? o.run(); o.waitUntilExit()
   var ok = false
-  for _ in 0..<20 { usleep(250_000); if s(window(), kAXTitleAttribute) == conversation { ok = true; break } }
+  for _ in 0..<32 { usleep(250_000); if s(window(), kAXTitleAttribute) == conversation { ok = true; break } }
   guard ok else { die("couldn't open the conversation \"\(conversation)\"") }
-  usleep(600_000)
+  usleep(800_000)
 }
 
 // a tapback picker left open (by a person or an earlier run) hides the messages.
@@ -102,14 +117,6 @@ if !isEmoji {
 }
 
 // ---- any emoji ----
-func sql(_ q: String) -> String {
-  let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
-  p.arguments = ["file:\(NSHomeDirectory())/Library/Messages/chat.db?mode=ro", q]
-  let out = Pipe(); p.standardOutput = out; p.standardError = Pipe()
-  do { try p.run() } catch { return "" }
-  let d = out.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
-  return (String(data: d, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-}
 // my newest emoji tapback: "rowid|emoji"
 func lastEmojiTapback() -> (Int, String) {
   let parts = sql("select ROWID, associated_message_emoji from message where is_from_me = 1 and associated_message_type = 2006 order by ROWID desc limit 1").split(separator: "|", maxSplits: 1).map(String.init)
