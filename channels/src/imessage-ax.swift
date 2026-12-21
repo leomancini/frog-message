@@ -1,6 +1,7 @@
 // imessage-ax: adds a tapback to a message in Messages.app through accessibility.
 //   imessage-ax react <conversation name> <message text> <reaction>
 //   imessage-ax clear-draft
+//   imessage-ax request-access
 // <conversation name> is the name Messages shows for the chat (a group's name, or
 // a person's name). <message text> is the start of the message to react to; the
 // newest message from someone else that matches is used. <reaction> is one of:
@@ -42,6 +43,11 @@ func all(_ from: AXUIElement) -> [AXUIElement] {
 func first(_ els: [AXUIElement], id: String) -> AXUIElement? { els.first { s($0, "AXIdentifier") == id } }
 
 let a = CommandLine.arguments
+if a.count == 2 && a[1] == "request-access" {      // asks macos for the two permissions, on behalf of whatever program runs this
+  let ax = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+  let screen = CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()
+  print("accessibility: \(ax ? "granted" : "not granted")  screen recording: \(screen ? "granted" : "not granted")"); exit(ax && screen ? 0 : 1)
+}
 if a.count == 2 && a[1] == "clear-draft" {
   guard let box = first(all(window()), id: "messageBodyField") else { die("no message box") }
   exit(AXUIElementSetAttributeValue(box, kAXValueAttribute as CFString, "" as CFString) == .success ? 0 : 3)
