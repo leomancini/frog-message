@@ -78,12 +78,22 @@ photos people send are shown to the bot (`"images": false` turns that off): the 
 
 when someone shares a link and asks about it, the bot can read the page (anthropic's web fetch tool, which like web search runs on their servers). it can only open addresses that appeared in the chat or in its search results. `"web_fetch_max_uses": 0` turns it off.
 
+### older messages
+
+the bot is shown the last `context_messages` messages. beyond that it can search the chat's own history (`search_chat`: messages containing the words it gives) and read what was said since the person asking last wrote (`catch_up`, for "what did i miss"). both read that one chat only, through `frog-messenger --read <chat> --search` and `--limit`. `"history": false` turns them off.
+
+### weather
+
+`weather` gives conditions now, the next 24 hours and the next seven days for a named place, from [open-meteo.com](https://open-meteo.com) (free, no key; fahrenheit and mph for places in the us, celsius and km/h elsewhere). only the place name is sent. there is no default place: the bot uses where a person has told that chat they live, or asks. `"weather": false` turns it off.
+
 ### nyc lookups
 
-three optional tools, each off until set in the config, each asking one address a fixed question with nothing from the chat in it:
+five optional tools, each off until set in the config, each asking one address a fixed question with nothing from the chat in it:
 
 - `"restaurants_url"`: a [nyc-restaurant-ratings](https://github.com/leomancini/nyc-restaurant-ratings) server. the bot can look up a restaurant's health inspection grade.
 - `"subway": true`: current service alerts for a line, or all of them, from the mta's public feed.
+- `"bus": true`: the same for bus routes.
+- `"sky_url"`: a [nyc-sky-colors](https://nyc-sky-colors.fcc.lol) server. the bot can say what colour the sky over the city is right now.
 - `"subway_arrivals": true`: the next trains at any station, by name, from [subwaynow.app](https://subwaynow.app)'s public api (unofficial, built on the mta's feeds). there is no default station: the bot uses the one a person has told that chat is theirs, or asks.
 
 ### grocery lists

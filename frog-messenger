@@ -13,6 +13,8 @@
 #   frog-messenger --read <recipient> --after <id>   only messages newer than that id
 #   frog-messenger --read <recipient> --json         one json object per line, for programs
 #   frog-messenger --read <recipient> --members      who is in that conversation, one per line
+#   frog-messenger --read <recipient> --limit <n>    the last n messages (up to 2000) in place of 20
+#   frog-messenger --read <recipient> --search <words>   messages in that conversation containing all of those words, newest 40 (or --limit)
 #   frog-messenger --list                  list saved recipients
 #   frog-messenger --chats <name>          find imessage group chat ids by name
 #
@@ -39,7 +41,7 @@ RECIPIENTS="$HOME/.config/frog-messenger/recipients"
 CHANNELS="${SCRIPT:h}/channels"
 FROG="🐸"
 
-usage() { sed -n '2,34p' "$SCRIPT" | sed 's/^# \{0,1\}//' >&2; exit 1; }
+usage() { sed -n '2,36p' "$SCRIPT" | sed 's/^# \{0,1\}//' >&2; exit 1; }
 die() { echo "frog-messenger: $*" >&2; exit 1; }
 saved() { grep -v '^[[:space:]]*\(#\|$\)' "$RECIPIENTS" 2>/dev/null; }
 
@@ -93,7 +95,7 @@ PL
   exit
 fi
 
-zparseopts -D -E -F -- n=dry -dry-run=dry -rehearse=rehearse -list=list -read=read -json=json -members=members -after:=after -chats:=chats h=help -help=help || usage
+zparseopts -D -E -F -- n=dry -dry-run=dry -rehearse=rehearse -list=list -read=read -json=json -members=members -after:=after -limit:=limit -search:=search -chats:=chats h=help -help=help || usage
 (( $#help )) && usage
 
 if (( $#list )); then saved; exit 0; fi
@@ -172,9 +174,12 @@ fi
 if (( $#read )); then
   # reading only: prints "<id>  <time>  <who>: <text>", oldest first. what people
   # wrote is shown as data; nothing here acts on it
-  exec python3 - "$target" "$kind" "${after[2]:-0}" "$#json" "$#members" <<'PY'
+  exec python3 - "$target" "$kind" "${after[2]:-0}" "$#json" "$#members" "${limit[2]:-0}" "${search[2]:-}" <<'PY'
 import sqlite3, sys, os, json
 target, kind, after, as_json = sys.argv[1], sys.argv[2], int(sys.argv[3] or 0), sys.argv[4] != "0"
+try: limit = max(0, min(2000, int(sys.argv[6] or 0)))
+except ValueError: limit = 0
+words = sys.argv[7].lower().split()
 def body(text, blob):
     if text: return text
     if not blob or b"NSString" not in blob: return ""
@@ -198,7 +203,9 @@ try:
         left join message t on m.associated_message_type>=2000 and t.guid = case when m.associated_message_guid like 'bp:%' then substr(m.associated_message_guid, 4) else substr(m.associated_message_guid, instr(m.associated_message_guid, '/') + 1) end
         join chat_message_join j on j.message_id=m.ROWID join chat c on c.ROWID=j.chat_id
         left join handle h on h.ROWID=m.handle_id
-        where {col}=? and m.ROWID>? order by m.ROWID desc limit ?""", (target, after, 200 if after else 20)).fetchall()
+        where {col}=? and m.ROWID>? order by m.ROWID desc limit ?""", (target, after, 50000 if words else limit or (200 if after else 20))).fetchall()
+    if words:      # the text is often only in the blob, so the search is done here, over the whole conversation
+        rows = [r for r in rows if not r[7] and all(w in body(r[4], r[5]).lower() for w in words)][:limit or 40]
 except sqlite3.Error as e:
     sys.exit(f"frog-messenger: couldn't read the messages database ({e}). the terminal needs full disk access.")
 KINDS = {0: 'heart', 1: 'thumbs-up', 2: 'thumbs-down', 3: 'haha', 4: 'exclamation', 5: 'question', 7: 'sticker'}

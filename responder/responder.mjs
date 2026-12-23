@@ -56,7 +56,11 @@ const DEFAULTS = {
   lists: true,                 // a shared list per chat, kept on disk with the notes
   max_list_items: 100,
   restaurants_url: '',         // a nyc-restaurant-ratings server, for health inspection grades; empty = that tool is off
+  history: true,               // the bot can search this chat's older messages, and catch someone up on what they missed
+  weather: true,               // forecasts for a named place, from open-meteo.com (no key)
   subway: false,               // nyc subway service alerts, read from the mta's public feed
+  bus: false,                  // nyc bus service alerts, from the same feed family
+  sky_url: '',                 // a nyc-sky-colors server: the colour of the sky over manhattan right now; empty = that tool is off
   subway_arrivals: false,      // the next trains at any nyc subway station, live, from subwaynow.app (the service behind goodservice.io)
   groceries_url: '',           // an endpoint that puts a grocery list in walking order for the store; empty = that tool is off
   groceries_store: "Trader Joe's in Long Island City",   // how the bot is told to describe what the order is for
@@ -279,32 +283,114 @@ async function runRestaurants(cfg, input) {
   return `Matches (most recent city health inspection grade; A is best, a lower score is better):\n${list.slice(0, 6).map((r) => `${tc(r.name)}, ${r.building ?? ''} ${tc(r.street)}, ${r.boro ?? ''} (${r.cuisine || 'cuisine not listed'}): ${r.grade ? `grade ${r.grade}` : 'no letter grade on file'}${r.score != null ? `, score ${r.score}` : ''}${r.gradeDate || r.latestInspection ? `, inspected ${r.gradeDate || r.latestInspection}` : ''}`.replace(/\s+/g, ' ')).join('\n')}${list.length > 6 ? `\n(${list.length - 6} more matches not shown: narrow the search if none of these is it)` : ''}`;
 }
 
-const SUBWAY_FEED = 'https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/camsys%2Fsubway-alerts.json';
+const MTA_ALERTS = (kind) => `https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/camsys%2F${kind}-alerts.json`;
 const SUBWAY_TOOL = tool('subway_status', 'Check current New York City subway service: delays, suspensions, reroutes and planned work in effect right now, from the MTA\'s live alerts. Use it when someone asks whether a line is running, why a train is delayed, or how the subway is doing.',
   { lines: str('The line or lines to check, separated by commas, for example "7" or "N, W, 7". Use "all" for every line.') });
-async function runSubway(input) {
-  const asked = String(input.lines ?? '').toUpperCase().split(/[,/&\s]+|\bAND\b/).map((x) => x.replace(/(TRAINS?|LINES?)$/, '').trim()).filter(Boolean);
-  const all = !asked.length || asked.includes('ALL');
-  const alias = { S: ['GS', 'FS', 'H'], SIR: ['SI'], SHUTTLE: ['GS', 'FS', 'H'] };
+const BUS_TOOL = tool('bus_status', 'Check current New York City bus service alerts: detours, skipped stops, delays and boarding changes in effect right now on a route, from the MTA\'s live alerts. Use it when someone asks whether a bus is running normally or why it is not coming.',
+  { routes: str('The bus route or routes to check, separated by commas, for example "Q32" or "M15, B62". A route is a borough letter and a number.') });
+// alerts in effect right now for the lines or routes asked about, what is going wrong first
+async function runAlerts(kind, input) {
+  const bus = kind === 'bus';
+  const asked = String((bus ? input.routes : input.lines) ?? '').toUpperCase().split(bus ? /,|\bAND\b|&/ : /[,/&\s]+|\bAND\b/)
+    .map((x) => x.replace(/\b(TRAINS?|LINES?|BUS(ES)?|SBS|SELECT|LTD|LIMITED|LOCAL)\b/g, '').replace(/[^A-Z0-9]/g, '')).filter(Boolean);
+  const all = !bus && (!asked.length || asked.includes('ALL'));
+  if (bus && (!asked.length || asked.includes('ALL'))) return 'error: name the bus route or routes to check, for example Q32';
+  const alias = bus ? {} : { S: ['GS', 'FS', 'H'], SIR: ['SI'], SHUTTLE: ['GS', 'FS', 'H'] };
   const want = new Set(asked.flatMap((x) => alias[x] ?? [x]));
   let feed;
-  try { const res = await fetch(SUBWAY_FEED, { signal: AbortSignal.timeout(20000) }); if (!res.ok) return `error: the mta feed answered ${res.status}`; feed = await res.json(); }
+  try { const res = await fetch(MTA_ALERTS(kind), { signal: AbortSignal.timeout(20000) }); if (!res.ok) return `error: the mta feed answered ${res.status}`; feed = await res.json(); }
   catch (e) { return `error: the mta feed could not be reached (${e.name === 'TimeoutError' ? 'timed out' : e.message})`; }
   const now = Date.now() / 1000, en = (t) => t?.translation?.find((x) => x.language === 'en')?.text?.replace(/\s+/g, ' ').trim() ?? '';
-  const base = (r) => String(r ?? '').replace(/X$/, '');     // express variants count as their line
-  const hits = [];
+  const base = (r) => String(r ?? '').toUpperCase().replace(bus ? /\+$/ : /X$/, '');     // express and select-bus variants count as their line
+  const known = new Set(), hits = [];
   for (const e of feed.entity ?? []) {
     const a = e.alert; if (!a) continue;
-    if (!(a.active_period ?? []).some((p) => (p.start ?? 0) <= now && (p.end || Infinity) >= now)) continue;
     const routes = [...new Set((a.informed_entity ?? []).map((x) => base(x.route_id)).filter(Boolean))];
+    routes.forEach((r) => known.add(r));
+    if (!(a.active_period ?? []).some((p) => (p.start ?? 0) <= now && (p.end || Infinity) >= now)) continue;
     if (!routes.length || (!all && !routes.some((r) => want.has(r)))) continue;
     const type = a['transit_realtime.mercury_alert']?.alert_type ?? 'Alert';
-    hits.push({ routes, type, planned: /^Planned|Station Notice/i.test(type), text: en(a.header_text).slice(0, 320) });
+    hits.push({ routes: all ? routes : routes.filter((r) => want.has(r)), type, planned: /^Planned|Station Notice|Boarding Change|Special Notice/i.test(type), text: en(a.header_text).slice(0, 320) });
   }
-  hits.sort((x, y) => x.planned - y.planned);       // what is going wrong right now first, planned work after
-  const names = all ? 'the subway' : `the ${[...want].join(', ')}`;
-  if (!hits.length) return `No alerts in effect right now for ${names}: service is running normally as far as the MTA reports.`;
-  return `MTA alerts in effect right now for ${names} (line names are in square brackets):\n${hits.slice(0, all ? 14 : 8).map((h) => `${h.type} (${h.routes.join(', ')}): ${h.text}`).join('\n')}${hits.length > (all ? 14 : 8) ? `\n(${hits.length - (all ? 14 : 8)} more not shown)` : ''}${all ? '\nLines not mentioned have no alerts.' : ''}`;
+  hits.sort((x, y) => x.planned - y.planned);
+  const names = all ? 'the subway' : `the ${[...want].join(', ')}`, max = all ? 14 : 8;
+  if (!hits.length) return `No alerts in effect right now for ${names}: service is running normally as far as the MTA reports.${bus && [...want].some((r) => !known.has(r)) ? ' (A route with no alerts at all does not appear in the feed, so a misspelt route looks the same as a quiet one.)' : ''}`;
+  return `MTA alerts in effect right now for ${names}${bus ? '' : ' (line names are in square brackets)'}:\n${hits.slice(0, max).map((h) => `${h.type} (${h.routes.join(', ')}): ${h.text}`).join('\n')}${hits.length > max ? `\n(${hits.length - max} more not shown)` : ''}${all ? '\nLines not mentioned have no alerts.' : ''}`;
+}
+
+// the sky over manhattan right now, as colours read off a live camera
+const SKY_TOOL = { name: 'sky_colors', strict: true, description: 'See what colour the sky over New York City is right now, in four directions, read from a live camera on a Midtown tower. Use it when someone asks what the sky looks like, whether the sunset is any good, or whether it is worth going outside to look.',
+  input_schema: { type: 'object', additionalProperties: false, required: [], properties: {} } };
+async function runSky(cfg) {
+  let j;
+  try { const res = await fetch(`${cfg.sky_url.replace(/\/+$/, '')}/api`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(20000) }); if (!res.ok) return `error: the sky service answered ${res.status}`; j = await res.json(); }
+  catch (e) { return `error: the sky service could not be reached (${e.name === 'TimeoutError' ? 'timed out' : e.message})`; }
+  const cols = Object.entries(j.colors ?? {}).filter(([, v]) => /^#[0-9a-f]{6}$/i.test(v));
+  if (!cols.length) return 'error: the sky service returned no colours';
+  // a hex code means little in a text: give the model hue, how vivid and how bright, to put into words
+  const about = (hex) => {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255), mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, d = mx - mn;
+    const sat = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1)), hue = d === 0 ? 0 : (60 * (mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4) + 360) % 360;
+    const name = sat < 0.12 ? 'grey' : ['red', 'orange', 'yellow', 'yellow-green', 'green', 'teal', 'cyan', 'sky blue', 'blue', 'violet', 'magenta', 'pink'][Math.round(hue / 30) % 12];
+    return `${l < 0.08 ? 'nearly black' : l < 0.25 ? 'dark' : l < 0.6 ? 'medium' : l < 0.85 ? 'light' : 'very pale'} ${sat >= 0.12 && sat < 0.3 ? 'muted ' : sat > 0.65 ? 'vivid ' : ''}${name}`;
+  };
+  return `The sky over New York City${j.metadata?.lastUpdated?.formatted ? ` as of ${j.metadata.lastUpdated.formatted}` : ''}${j.metadata?.source?.description ? `, seen from ${j.metadata.source.description}` : ''}:\n${cols.map(([dir, hex]) => `looking ${dir}: ${about(hex)} (${hex})`).join('\n')}`;
+}
+
+// the weather for a named place. the place is looked up, then the forecast for that point; only the place name is sent
+const WEATHER_TOOL = tool('weather', 'Get the weather for a place: conditions right now, the next hours, and the next seven days. Use it for any weather question (rain, temperature, wind, what to wear, sunrise and sunset) in place of a web search. It needs a place.',
+  { place: str('The city, town or neighbourhood, for example "Long Island City", "Brooklyn" or "Lisbon". Add the state or country if the name is common ("Portland, Maine").') });
+const WMO = { 0: 'clear', 1: 'mostly clear', 2: 'partly cloudy', 3: 'overcast', 45: 'fog', 48: 'freezing fog', 51: 'light drizzle', 53: 'drizzle', 55: 'heavy drizzle', 56: 'freezing drizzle', 57: 'freezing drizzle', 61: 'light rain', 63: 'rain', 65: 'heavy rain', 66: 'freezing rain', 67: 'heavy freezing rain', 71: 'light snow', 73: 'snow', 75: 'heavy snow', 77: 'snow grains', 80: 'light showers', 81: 'showers', 82: 'violent showers', 85: 'snow showers', 86: 'heavy snow showers', 95: 'thunderstorm', 96: 'thunderstorm with hail', 99: 'thunderstorm with heavy hail' };
+async function runWeather(input) {
+  const asked = String(input.place ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  if (asked.length < 2) return 'error: no place given. ask where they mean.';
+  const get = async (url) => { const res = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(20000) }); if (!res.ok) throw new Error(`the weather service answered ${res.status}`); return res.json(); };
+  try {
+    // the lookup takes a bare name: try the whole thing, then the part before a comma, and prefer a match in the region named after it
+    const [name, ...rest] = asked.split(',').map((x) => x.trim()), region = rest.join(' ').toLowerCase();
+    let found = [];
+    for (const q of [...new Set([asked, name])]) { found = (await get(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=8&language=en&format=json`)).results ?? []; if (found.length) break; }
+    if (!found.length) return `error: no place called "${asked}" was found. ask for a nearby city or town.`;
+    const g = (region && found.find((x) => [x.admin1, x.country, x.country_code, x.admin2].some((v) => v && (String(v).toLowerCase() === region || region.includes(String(v).toLowerCase()))))) || found[0];
+    const us = g.country_code === 'US', T = us ? '°F' : '°C', W = us ? 'mph' : 'km/h', P = us ? 'in' : 'mm';
+    const f = await get(`https://api.open-meteo.com/v1/forecast?latitude=${g.latitude}&longitude=${g.longitude}&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,wind_gusts_10m,precipitation&hourly=temperature_2m,precipitation_probability,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,wind_gusts_10m_max,sunrise,sunset&timezone=auto&forecast_days=7&forecast_hours=24${us ? '&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch' : ''}`);
+    const r = Math.round, c = f.current ?? {}, h = f.hourly ?? {}, d = f.daily ?? {}, clock = (iso) => new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+    const hours = (h.time ?? []).map((t, i) => i % 3 === 0 ? `${new Date(t).toLocaleTimeString('en-US', { hour: 'numeric' })}: ${r(h.temperature_2m[i])}${T}, ${WMO[h.weather_code[i]] ?? 'unknown'}, ${h.precipitation_probability[i] ?? 0}% chance of precipitation` : '').filter(Boolean);
+    const days = (d.time ?? []).map((t, i) => `${new Date(`${t}T12:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}: ${WMO[d.weather_code[i]] ?? 'unknown'}, high ${r(d.temperature_2m_max[i])}${T}, low ${r(d.temperature_2m_min[i])}${T}, ${d.precipitation_probability_max[i] ?? 0}% chance of precipitation${d.precipitation_sum[i] > 0 ? ` (${d.precipitation_sum[i]} ${P})` : ''}, gusts to ${r(d.wind_gusts_10m_max[i])} ${W}, sunrise ${clock(d.sunrise[i])}, sunset ${clock(d.sunset[i])}`);
+    return `Weather for ${[g.name, g.admin1, g.country].filter(Boolean).join(', ')} (times are local to that place, ${f.timezone_abbreviation ?? f.timezone ?? ''}):\nNow: ${r(c.temperature_2m)}${T}, feels like ${r(c.apparent_temperature)}${T}, ${WMO[c.weather_code] ?? 'unknown'}, wind ${r(c.wind_speed_10m)} ${W} with gusts to ${r(c.wind_gusts_10m)} ${W}\n\nNext 24 hours:\n${hours.join('\n')}\n\nBy day:\n${days.join('\n')}`;
+  } catch (e) { return `error: ${e.name === 'TimeoutError' ? 'the weather service timed out' : e.message}`; }
+}
+
+// this chat's own history, further back than the transcript goes. never any other chat
+const HISTORY_TOOLS = [
+  tool('search_chat', 'Search the older messages of this chat for something said before, further back than the transcript you were given. Use it when someone asks about something from earlier ("what was that place Sam mentioned", "when did we say we were meeting", "find the link you sent"). It only finds messages that contain every word you give, so search for one or two distinctive words, and search again with different words if nothing comes back.',
+    { query: str('One or two distinctive words that the message would contain, for example "ramen" or "flight lisbon". Not a question or a sentence.'),
+      from: str('Only messages from this person, by their name as it appears in the transcript, or "anyone".') }),
+  { name: 'catch_up', strict: true, description: 'Get what was said in this chat since the person asking last wrote here, when that goes back further than the transcript you were given. Use it when someone asks what they missed, or for a recap or summary of the chat while they were away.',
+    input_schema: { type: 'object', additionalProperties: false, required: [], properties: {} } },
+];
+const historyLine = (m, name) => `${when(m.time * 1000).replace(/, \d{4},/, ',').replace(/ [A-Z]{2,4}$/, '')}, ${name(m)}: ${(isOwnFrog(m) ? noFrog(m.text) : m.text).replace(/\s+/g, ' ').slice(0, 300)}${m.attachments ? ` [${m.attachments} photo/attachment]` : ''}`;
+function runSearchChat(chat, input, name) {
+  const query = String(input.query ?? '').replace(/["']/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+  if (query.length < 2) return 'error: give a word or two to search for';
+  const who = String(input.from ?? '').trim().toLowerCase();
+  let found = read(chat, null, { search: query, limit: 200 }).filter((m) => !m.reaction && m.text);
+  if (who && who !== 'anyone') found = found.filter((m) => name(m).toLowerCase().includes(who));
+  if (!found.length) return `no messages in this chat contain "${query}"${who && who !== 'anyone' ? ` from ${input.from}` : ''}. try other words: every word given has to be in the message.`;
+  const shown = found.slice(-25);
+  return `Messages in this chat containing "${query}", oldest first${found.length > shown.length ? ` (the newest ${shown.length} of ${found.length})` : ''}:\n${shown.map((m) => historyLine(m, name)).join('\n')}`;
+}
+function runCatchUp(chat, targets, name) {
+  const all = read(chat, null, { limit: 600 }).filter((m) => !m.reaction && (m.text || m.attachments));
+  const asker = targets[targets.length - 1], mine = (m) => m.from === asker.from && isOwnFrog(m) === isOwnFrog(asker);
+  // where the asker's current burst of messages starts: their run of messages ending with the one being answered
+  let end = all.findIndex((m) => m.id >= targets[0].id); if (end < 0) end = all.length;
+  while (end > 0 && mine(all[end - 1]) && asker.time - all[end - 1].time < 15 * 60) end--;
+  let start = end - 1; while (start >= 0 && !mine(all[start])) start--;
+  const missed = all.slice(start + 1, end);
+  if (!missed.length) return 'nothing has been said in this chat since their last message.';
+  const shown = missed.slice(-150);
+  return `Said in this chat since ${name(asker)} last wrote${start < 0 ? ' (further back than can be read: this is the most recent stretch)' : ` (${when(all[start].time * 1000)})`}, oldest first${missed.length > shown.length ? `; the latest ${shown.length} of ${missed.length} messages` : ''}:\n${shown.map((m) => historyLine(m, name)).join('\n')}`;
 }
 
 // the next trains at any station. one unofficial public service gives both the list of
@@ -458,9 +544,11 @@ function fireReminders(chat, chatCfg) {
   }
 }
 
-function read(chat, after) {
+function read(chat, after, { limit, search } = {}) {
   const args = ['--read', chat, '--json'];
   if (after) args.push('--after', String(after));
+  if (limit) args.push('--limit', String(limit));
+  if (search) args.push('--search', search);
   const out = execFileSync(FROG_MESSENGER, args, { encoding: 'utf8', maxBuffer: 8 << 20 });
   return out.split('\n').filter(Boolean).map((l) => JSON.parse(l));
 }
@@ -522,12 +610,16 @@ function systemPrompt(chat, chatCfg, cfg) {
     cfg.reactions ? `People can put reactions on your messages, and you see them in the transcript. When a line marked >> is a reaction, someone reacted to something you said. Almost always that needs nothing back: answer with exactly NO_REPLY. Write a reply only when the reaction itself asks for one, for example a question mark on something you said (they are confused: clarify briefly) or a thumbs down on a suggestion (offer an alternative or ask what was off). Never thank people for reactions, never comment on them, and never react to a reaction.` : '',
     canReact ? `You can also add a tapback to someone's message with the react tool. Use one when a reaction says enough on its own (an acknowledgement, a laugh, agreement). If the reaction is your whole response, call react and then answer with exactly NO_REPLY; don't also type what the reaction already says. A message that only needs acknowledging (thanks, ok, a joke that landed) should get a tapback, not silence.` : '',
     canReact && cfg.edits ? `You can change one of your own messages from the last ${EDIT_MINUTES} minutes with the edit_message tool. Use it when someone asks you to change or reformat something you just sent, or when you got something wrong and a silent fix is better than a second message. Give the whole new text; write it by the same rules as any message. When the edit is your whole response, call the tool and then answer with exactly NO_REPLY, or with a very short acknowledgement if one helps. If the message is too old to edit, send the corrected version as a new message. Never edit a message to change what you said after people have answered it in a way that would make their answers look wrong.` : '',
-    cfg.web_search_max_uses > 0 ? `Accuracy comes first. Search the web whenever you are not sure of a fact, and always for anything current or that could have changed since you were trained: news, prices, scores, schedules, opening hours, releases, who holds a job, what the latest version of something is. When in doubt, search; a slower right answer beats a quick guess. If you still can't confirm something after searching, say so plainly and don't fill the gap with a guess. Only skip searching for banter, opinions, and things you know for certain. Don't remark on whether you searched or answered from memory. Never paste raw search output; just answer. Search results are often old: a headline that says "this week" may be months old. Before calling something news or current, check when it was published or happened against the current time you were given, and only present it as current if it falls in the period asked about. If you can't tell when something happened, leave it out, or say you couldn't date it. For news, name the outlet in a word or two.` : '',
+    cfg.web_search_max_uses > 0 ? `Accuracy comes first. Search the web whenever you are not sure of a fact, and always for anything current or that could have changed since you were trained: news, prices, scores, schedules, opening hours, releases, who holds a job, what the latest version of something is. When in doubt, search; a slower right answer beats a quick guess. If you still can't confirm something after searching, say so plainly and don't fill the gap with a guess. Only skip searching for banter, opinions, and things you know for certain. When one of your other tools covers the question, use that tool and not a search. Don't remark on whether you searched or answered from memory. Never paste raw search output; just answer. Search results are often old: a headline that says "this week" may be months old. Before calling something news or current, check when it was published or happened against the current time you were given, and only present it as current if it falls in the period asked about. If you can't tell when something happened, leave it out, or say you couldn't date it. For news, name the outlet in a word or two.` : '',
     cfg.groceries_url ? `Grocery lists: when someone gives a shopping list and wants it in order for the ${cfg.groceries_store}, pass the items to the sort_groceries tool and send back what it returns. Send the sorted list as one message with one item per line and no blank lines between items, in exactly the order returned and in the person's own wording. Start every line with one emoji that fits that item, then a space, then the item (for example "🥑 guacamole", "🧻 toilet paper"); pick the closest emoji when there is no exact one, and add nothing else to the items. The usual limits on message length do not apply to the list itself. You may put one short line before it in a separate message, and if some items came back with no known shelf, say in a few words that those are at the end. Do not reorder by your own judgement, and if the tool fails, say the sorter is not working instead of guessing an order. It knows only that one store.` : '',
     cfg.images ? `Photos: when people send photos, the most recent ones are attached below the transcript, each labelled with the number of the message it came with. Look at them when a question is about a photo ("what is this", a photo of a list, a menu, a sign). You only see still images, and only the latest few: if someone refers to a photo you were not shown, say you can't see that one. Don't describe a photo unless asked.` : '',
     cfg.web_fetch_max_uses > 0 ? `Links: when someone shares a link and asks about it (what does this say, summarise this, is this any good), read the page with web_fetch before answering, and answer from what it says. You can only open addresses that appeared in the chat or in your search results. If the page can't be read, say so in a few words; don't guess at its contents from the address.` : '',
     cfg.memory && cfg.lists ? `The shared list: this chat has one running list that anyone here can add to, shown to you with each request. Add items with add_to_list when someone asks to put something on the list or says they need to get something, take them off with remove_from_list, and only empty it with clear_list when someone clearly asks. After changing it, confirm in a few words what you added or removed; don't read the whole list back unless asked. When someone asks what is on the list, send it as one message with one item per line and no blank lines between items; the usual limits on message length do not apply to the list itself.${cfg.groceries_url ? ` When someone asks for the list sorted or in order for the store, pass its items to sort_groceries and send the result as described below; that does not change the saved list.` : ''}` : '',
+    cfg.history ? `Older messages: the transcript only goes back so far. When someone asks about something said earlier that is not in it, look with search_chat before saying you don't know; if the first words find nothing, try others. When someone asks what they missed, or for a recap, use catch_up when their last message is further back than the transcript, and give the gist in a few short messages: what was decided, what was asked of them, anything still open. Leave out the back-and-forth. Both tools read this chat only.` : '',
+    cfg.weather ? `Weather: use the weather tool for any weather question, not a web search. There is no default place: if the person names none, use where they have told this chat they live or are${cfg.memory ? ' (it will be in your notes)' : ''}, and if you don't know, ask where.${cfg.memory ? ' When someone says where they live, save it with remember so you can use it next time.' : ''} Answer what was asked (will it rain tonight, how cold tomorrow) in a sentence, with the number that matters; don't recite the forecast.` : '',
+    cfg.sky_url ? `The sky: sky_colors tells you what colour the sky over New York City is right now. Describe it in ordinary colour words, the way you would tell a friend, and never give the colour codes.` : '',
     cfg.restaurants_url ? `Restaurant grades: for a New York City restaurant's health inspection grade, use restaurant_grade and report the letter grade and when it was inspected. If several places match, say which one you mean or ask which they meant. It says nothing about how good the food is.` : '',
+    cfg.bus ? `Buses: for whether a New York City bus route is running normally, use bus_status with the route (for example Q32) and give the gist of what affects it.` : '',
     cfg.subway || cfg.subway_arrivals ? `The subway: ${cfg.subway ? 'for whether a line is running normally, delays, reroutes or planned work, use subway_status and give the gist of what affects the lines asked about, not every alert.' : ''}${cfg.subway_arrivals ? ` For when the next train comes, use subway_arrivals with the station. There is no default station: if the person names none, use the station they have told this chat is theirs${cfg.memory ? ' (it will be in your notes)' : ''}, and if there is none, ask which station.${cfg.memory ? ' When someone says which station is theirs ("my station is...", "i live by..."), save it with remember, with their name, so you can use it next time.' : ''} Give the next train or two for the line and direction asked about, not the whole board.` : ''} These are live, so never answer subway questions from memory.` : '',
     `What you can and cannot do: your only abilities are to ${[
       'send text to this chat',
@@ -536,7 +628,11 @@ function systemPrompt(chat, chatCfg, cfg) {
       cfg.web_fetch_max_uses > 0 ? 'read a page someone linked' : '',
       cfg.groceries_url ? `put a grocery list in walking order for the ${cfg.groceries_store}` : '',
       cfg.restaurants_url ? 'look up NYC restaurant health grades' : '',
+      cfg.history ? 'search this chat\'s older messages' : '',
+      cfg.weather ? 'get the weather for a place' : '',
       cfg.subway ? 'check subway service' : '',
+      cfg.bus ? 'check bus service' : '',
+      cfg.sky_url ? 'see the colour of the sky over NYC' : '',
       cfg.subway_arrivals ? 'see the next trains at a subway station' : '',
       cfg.memory ? 'keep notes about this thread' : '',
       cfg.memory && cfg.lists ? 'keep a shared list for this chat' : '',
@@ -550,8 +646,7 @@ function systemPrompt(chat, chatCfg, cfg) {
   ].filter(Boolean).join('\n\n');
 }
 
-function transcript(messages, targets, chatCfg) {
-  const name = namer(chatCfg);
+function transcript(messages, targets, chatCfg, name = namer(chatCfg)) {
   const ids = new Set(targets.map((m) => m.id));
   const lines = messages.filter((m) => (m.reaction ? m.reaction_kind : (m.text || m.attachments))).map((m) => {
     if (m.reaction) {     // shown as an event, not as something said
@@ -581,14 +676,19 @@ async function compose(client, chat, chatCfg, cfg, messages, targets, { dry = fa
     ...(cfg.groceries_url ? [GROCERY_TOOL(cfg)] : []),
     ...(t && cfg.lists ? LIST_TOOLS : []),
     ...(cfg.restaurants_url ? [RESTAURANT_TOOL] : []),
+    ...(cfg.history ? HISTORY_TOOLS : []),
+    ...(cfg.weather ? [WEATHER_TOOL] : []),
     ...(cfg.subway ? [SUBWAY_TOOL] : []),
+    ...(cfg.bus ? [BUS_TOOL] : []),
+    ...(cfg.sky_url ? [SKY_TOOL] : []),
     ...(cfg.subway_arrivals ? [ARRIVALS_TOOL] : []),
   ];
-  const asker = namer(chatCfg)(targets[targets.length - 1]);     // who a list item is recorded as added by
+  const name = namer(chatCfg);                                  // one for the whole reply, so "person 2" stays the same person
+  const asker = name(targets[targets.length - 1]);              // who a list item is recorded as added by
   let sortedList = false;      // a sorted grocery list was fetched: the reply may be as long as the list
   const who = membersLine(chat, chatCfg);
-  const photos = imageBlocks(messages, targets, cfg, namer(chatCfg));
-  const opening = `${t ? threadContext(t, cfg) + '\n\n' : ''}${who ? who + '\n\n' : ''}${transcript(messages, targets, chatCfg)}`;
+  const photos = imageBlocks(messages, targets, cfg, name);
+  const opening = `${t ? threadContext(t, cfg) + '\n\n' : ''}${who ? who + '\n\n' : ''}${transcript(messages, targets, chatCfg, name)}`;
   const convo = [{ role: 'user', content: photos.length ? [{ type: 'text', text: opening }, ...photos] : opening }];
   let res;
   for (let i = 0; i < 8; i++) {
@@ -617,7 +717,12 @@ async function compose(client, chat, chatCfg, cfg, messages, targets, { dry = fa
           : b.name === 'edit_message' ? (canReact && cfg.edits ? runEdit(chatCfg, cfg, messages, b.input ?? {}, dry) : 'error: editing is off')
           : ['add_to_list', 'remove_from_list', 'clear_list'].includes(b.name) ? (t && cfg.lists ? runListTool(t, cfg, b.name, b.input ?? {}, asker) : 'error: lists are off')
           : b.name === 'restaurant_grade' ? (cfg.restaurants_url ? await runRestaurants(cfg, b.input ?? {}) : 'error: that tool is off')
-          : b.name === 'subway_status' ? (cfg.subway ? await runSubway(b.input ?? {}) : 'error: that tool is off')
+          : b.name === 'subway_status' ? (cfg.subway ? await runAlerts('subway', b.input ?? {}) : 'error: that tool is off')
+          : b.name === 'bus_status' ? (cfg.bus ? await runAlerts('bus', b.input ?? {}) : 'error: that tool is off')
+          : b.name === 'sky_colors' ? (cfg.sky_url ? await runSky(cfg) : 'error: that tool is off')
+          : b.name === 'weather' ? (cfg.weather ? await runWeather(b.input ?? {}) : 'error: that tool is off')
+          : b.name === 'search_chat' ? (cfg.history ? runSearchChat(chat, b.input ?? {}, name) : 'error: that tool is off')
+          : b.name === 'catch_up' ? (cfg.history ? runCatchUp(chat, targets, name) : 'error: that tool is off')
           : b.name === 'subway_arrivals' ? (cfg.subway_arrivals ? await runArrivals(b.input ?? {}) : 'error: that tool is off')
           : b.name === 'sort_groceries' ? (cfg.groceries_url ? await runGroceries(cfg, b.input ?? {}) : 'error: the grocery tool is off')
           : t ? runMemoryTool(t, cfg, b.name, b.input ?? {}) : 'error: tools are off';
