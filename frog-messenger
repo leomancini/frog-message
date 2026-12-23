@@ -15,6 +15,7 @@
 #   frog-messenger --read <recipient> --members      who is in that conversation, one per line
 #   frog-messenger --read <recipient> --limit <n>    the last n messages (up to 2000) in place of 20
 #   frog-messenger --read <recipient> --search <words>   messages in that conversation containing all of those words, newest 40 (or --limit)
+#   frog-messenger <recipient> --file <path>          send a photo or other file (imessage only, no text with it)
 #   frog-messenger --list                  list saved recipients
 #   frog-messenger --chats <name>          find imessage group chat ids by name
 #
@@ -41,7 +42,7 @@ RECIPIENTS="$HOME/.config/frog-messenger/recipients"
 CHANNELS="${SCRIPT:h}/channels"
 FROG="🐸"
 
-usage() { sed -n '2,36p' "$SCRIPT" | sed 's/^# \{0,1\}//' >&2; exit 1; }
+usage() { sed -n '2,37p' "$SCRIPT" | sed 's/^# \{0,1\}//' >&2; exit 1; }
 die() { echo "frog-messenger: $*" >&2; exit 1; }
 saved() { grep -v '^[[:space:]]*\(#\|$\)' "$RECIPIENTS" 2>/dev/null; }
 
@@ -95,7 +96,7 @@ PL
   exit
 fi
 
-zparseopts -D -E -F -- n=dry -dry-run=dry -rehearse=rehearse -list=list -read=read -json=json -members=members -after:=after -limit:=limit -search:=search -chats:=chats h=help -help=help || usage
+zparseopts -D -E -F -- n=dry -dry-run=dry -rehearse=rehearse -list=list -read=read -json=json -members=members -after:=after -limit:=limit -search:=search -file:=file -chats:=chats h=help -help=help || usage
 (( $#help )) && usage
 
 if (( $#list )); then saved; exit 0; fi
@@ -110,10 +111,13 @@ if (( $#chats )); then
   exit 0
 fi
 
-if (( $#read )); then (( $# == 1 )) || usage; else (( $# >= 2 )) || usage; fi
+if (( $#read || $#file )); then (( $# == 1 )) || usage; else (( $# >= 2 )) || usage; fi
 who="$1"; shift
 
-if (( ! $#read )); then
+if (( $#file )); then
+  attach="${file[2]:A}"
+  [[ -f "$attach" && -r "$attach" ]] || die "no file at '${file[2]}'. nothing was sent."
+elif (( ! $#read )); then
 # --- the text ---
 if [[ $# -eq 1 && "$1" == "-" ]]; then text="$(cat)"; else text="$*"; fi
 text="${text##[[:space:]]#}"; text="${text%%[[:space:]]#}"
@@ -163,7 +167,7 @@ elif [[ "$target" == [a-zA-Z]##:* ]]; then
 elif [[ "$target" == *";+;"* ]]; then kind=chat
 else kind=person; fi
 # the frog goes in front unless switched off for this platform in the settings file
-if (( ! $#read )); then
+if (( ! $#read && ! $#file )); then
   platform=$kind; [[ $kind == chat || $kind == person ]] && platform=imessage
   prefix="$(sed -n "s/^[[:space:]]*${platform}_prefix[[:space:]]*=[[:space:]]*//p" "$HOME/.config/frog-messenger/settings" 2>/dev/null | tail -1)"
   [[ "${prefix:l}" == (off|no|false|0) ]] || text="$FROG $text"
@@ -226,7 +230,7 @@ for rid, when, mine, who, text, blob, files, assoc, otext, oblob, epoch, omine, 
 PY
 fi
 
-if (( $#dry )); then
+if (( $#dry && ! $#file )); then
   echo "to: $who ($kind $target)"
   echo "text: $text"
   exit 0
@@ -247,6 +251,26 @@ if [[ $kind == whatsapp || $kind == telegram ]]; then
     osascript "$CHANNELS/telegram-text.applescript" "$how" "$tg_phone" "$tg_title" "$text" >/dev/null
   fi || die "not sent."
   echo "${rehearse:+rehearsed, not }sent to $who: $text"
+  exit 0
+fi
+
+if (( $#file )); then
+  [[ $kind == chat || $kind == person ]] || die "files can only be sent over imessage. nothing was sent."
+  if (( $#dry )); then echo "to: $who ($kind $target)"; echo "file: $attach"; exit 0; fi
+  osascript - "$attach" "$kind" "$target" <<'OSA' || die "messages wouldn't send it."
+on run {filePath, kind, target}
+  set f to POSIX file filePath
+  tell application "Messages"
+    if kind is "chat" then
+      send f to chat id target
+    else
+      set svc to 1st account whose service type = iMessage
+      send f to participant target of svc
+    end if
+  end tell
+end run
+OSA
+  echo "sent to $who: $attach"
   exit 0
 fi
 

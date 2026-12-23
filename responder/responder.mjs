@@ -56,6 +56,8 @@ const DEFAULTS = {
   lists: true,                 // a shared list per chat, kept on disk with the notes
   max_list_items: 100,
   restaurants_url: '',         // a nyc-restaurant-ratings server, for health inspection grades; empty = that tool is off
+  send_photos: true,           // the bot can look for photos online (openverse.org, openly licensed) and send one. needs own_account
+  max_photos: 2,               // at most this many photos sent per reply
   history: true,               // the bot can search this chat's older messages, and catch someone up on what they missed
   weather: true,               // forecasts for a named place, from open-meteo.com (no key)
   subway: false,               // nyc subway service alerts, read from the mta's public feed
@@ -399,6 +401,74 @@ async function runWeather(input) {
   } catch (e) { return `error: ${e.name === 'TimeoutError' ? 'the weather service timed out' : e.message}`; }
 }
 
+// photos from the internet. the search goes to openverse (openly licensed photos, adult content filtered out, no key),
+// and only the search words are sent. the model is shown what came back before anything is sent, and can only send
+// one of those: it never supplies an address itself
+const PHOTO_TOOLS = [
+  tool('find_photos', 'Search the internet for photos of something. You are shown up to four results and can then send one with send_photo. Use it when someone asks for a photo or picture of something, or to see what something looks like.',
+    { query: str('What the photo should show, in two to four plain words, for example "capybara swimming" or "chrysler building night".') }),
+  tool('send_photo', 'Send one of the photos that find_photos just showed you to this chat. It arrives as its own message, before your text reply. Only send a photo you have looked at and that shows what was asked for.',
+    { number: str('The number of the photo to send, as find_photos labelled it, for example "2".') }),
+];
+const PHOTO_DIR = path.join(os.homedir(), 'Pictures', 'frog-messenger');       // messages can only send files from the usual folders
+const PHOTO_UA = { 'user-agent': 'frog-messenger/1.0 (photo search)' };
+async function fetchImage(url, max) {
+  const res = await fetch(url, { headers: PHOTO_UA, signal: AbortSignal.timeout(25000) });
+  if (!res.ok) throw new Error(`answered ${res.status}`);
+  if (Number(res.headers.get('content-length') ?? 0) > max) throw new Error('too large');
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length > max || buf.length < 500) throw new Error('not a usable file');
+  return buf;
+}
+// whatever came down, re-encoded by sips as a jpeg: anything that is not really an image fails here
+function toJpeg(buf, out, size) {
+  const raw = `${out}.raw`;
+  try { fs.writeFileSync(raw, buf); execFileSync('/usr/bin/sips', ['-s', 'format', 'jpeg', '-s', 'formatOptions', '85', '-Z', String(size), raw, '--out', out], { stdio: 'ignore', timeout: 30000 }); }
+  finally { fs.rmSync(raw, { force: true }); }
+}
+async function runFindPhotos(input, found) {
+  const query = String(input.query ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  if (query.length < 2) return 'error: say what the photo should show';
+  let j;
+  try { const res = await fetch(`https://api.openverse.org/v1/images/?q=${encodeURIComponent(query)}&page_size=10&mature=false`, { headers: { ...PHOTO_UA, accept: 'application/json' }, signal: AbortSignal.timeout(20000) }); if (!res.ok) return `error: the photo search answered ${res.status}${res.status === 429 ? ' (too many searches for now)' : ''}`; j = await res.json(); }
+  catch (e) { return `error: the photo search could not be reached (${e.name === 'TimeoutError' ? 'timed out' : e.message})`; }
+  const hits = (j.results ?? []).filter((r) => !r.mature && /^https:\/\//.test(r.url ?? '') && (r.width ?? 0) >= 400);
+  // look at their thumbnails, a few at once, and keep the first four that load
+  const looked = await Promise.all(hits.slice(0, 7).map(async (r) => {
+    const tmp = path.join(os.tmpdir(), `frog-thumb-${process.pid}-${r.id}.jpg`);
+    try { toJpeg(await fetchImage(r.thumbnail || r.url, 6e6), tmp, 768); return { r, data: fs.readFileSync(tmp).toString('base64') }; }
+    catch { return null; } finally { fs.rmSync(tmp, { force: true }); }
+  }));
+  found.clear();
+  const blocks = [];
+  for (const x of looked.filter(Boolean).slice(0, 4)) {
+    const n = found.size + 1;
+    found.set(String(n), { url: x.r.url, title: String(x.r.title ?? '').slice(0, 80), by: String(x.r.creator ?? '').slice(0, 60) });
+    blocks.push({ type: 'text', text: `Photo ${n}: "${found.get(String(n)).title}"${x.r.creator ? ` by ${found.get(String(n)).by}` : ''}` }, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: x.data } });
+  }
+  if (!found.size) return `no photos found for "${query}". try simpler or different words.`;
+  const text = `${found.size} photo${found.size > 1 ? 's' : ''} for "${query}". Look at them: send one with send_photo only if it really shows what was asked for, otherwise search again with other words.`;
+  return { text: `${text} [${[...found.values()].map((f) => f.title).join(' | ')}]`, content: [{ type: 'text', text }, ...blocks] };
+}
+async function runSendPhoto(chat, cfg, input, found, sent, dry) {
+  const pick = found.get(String(input.number ?? '').replace(/\D/g, ''));
+  if (!pick) return found.size ? `error: no photo with that number. the photos are numbered 1 to ${found.size}.` : 'error: search with find_photos first, then send one of the photos it shows';
+  if (sent.has(pick.url)) return 'error: that photo was already sent';
+  if (sent.size >= cfg.max_photos) return `error: at most ${cfg.max_photos} photo${cfg.max_photos > 1 ? 's' : ''} per reply, and that many have been sent`;
+  fs.mkdirSync(PHOTO_DIR, { recursive: true });
+  for (const f of fs.readdirSync(PHOTO_DIR)) {          // messages keeps its own copy of what it sends: clear out older ones
+    const full = path.join(PHOTO_DIR, f);
+    try { if (/^photo-\d+\.jpg$/.test(f) && Date.now() - fs.statSync(full).mtimeMs > 3600e3) fs.rmSync(full); } catch {}
+  }
+  const file = path.join(PHOTO_DIR, `photo-${Date.now()}.jpg`);
+  try { toJpeg(await fetchImage(pick.url, 25e6), file, 2048); }
+  catch (e) { fs.rmSync(file, { force: true }); return `error: that photo could not be downloaded (${e.name === 'TimeoutError' ? 'timed out' : e.message}). try another one.`; }
+  if (dry) { fs.rmSync(file, { force: true }); sent.add(pick.url); return `(dry run) would send photo "${pick.title}"`; }
+  execFileSync(FROG_MESSENGER, [chat, '--file', file], { encoding: 'utf8', timeout: 60000 });
+  sent.add(pick.url);
+  return `sent the photo "${pick.title}"${pick.by ? ` (by ${pick.by})` : ''} to the chat. it is there now, above your reply: don't describe it at length or say you can't send photos.`;
+}
+
 // this chat's own history, further back than the transcript goes. never any other chat
 const HISTORY_TOOLS = [
   tool('search_chat', 'Search the older messages of this chat for something said before, further back than the transcript you were given. Use it when someone asks about something from earlier ("what was that place Sam mentioned", "when did we say we were meeting", "find the link you sent"). It only finds messages that contain every word you give, so search for one or two distinctive words, and search again with different words if nothing comes back.',
@@ -636,6 +706,7 @@ function namer(chatCfg) {
 function systemPrompt(chat, chatCfg, cfg) {
   const owner = chatCfg.owner || 'Leo';
   const canReact = cfg.reactions && !!chatCfg.title && fs.existsSync(IMESSAGE_AX);
+  const canPhoto = !!cfg.send_photos && !!cfg.own_account;      // a photo carries no frog in front of it, so only from the frog's own account
   return [
     cfg.own_account
       ? `You are "the frog": Claude, an AI model made by Anthropic, taking part in an iMessage chat. ${owner} set you up and added you; you have your own account in the chat, separate from ${owner}'s.`
@@ -653,6 +724,7 @@ function systemPrompt(chat, chatCfg, cfg) {
     cfg.images ? `Photos: when people send photos, the most recent ones are attached below the transcript, each labelled with the number of the message it came with. Look at them when a question is about a photo ("what is this", a photo of a list, a menu, a sign). You only see still images, and only the latest few: if someone refers to a photo you were not shown, say you can't see that one. Don't describe a photo unless asked.` : '',
     cfg.web_fetch_max_uses > 0 ? `Links: when someone shares a link and asks about it (what does this say, summarise this, is this any good), read the page with web_fetch before answering, and answer from what it says. You can only open addresses that appeared in the chat or in your search results. If the page can't be read, say so in a few words; don't guess at its contents from the address.` : '',
     cfg.memory && cfg.lists ? `The shared list: this chat has one running list that anyone here can add to, shown to you with each request. Add items with add_to_list when someone asks to put something on the list or says they need to get something, take them off with remove_from_list, and only empty it with clear_list when someone clearly asks. After changing it, confirm in a few words what you added or removed; don't read the whole list back unless asked. When someone asks what is on the list, send it as one message with one item per line and no blank lines between items; the usual limits on message length do not apply to the list itself.${cfg.groceries_url ? ` When someone asks for the list sorted or in order for the store, pass its items to sort_groceries and send the result as described below; that does not change the saved list.` : ''}` : '',
+    canPhoto ? `Sending photos: you can send a photo. When someone asks for a photo or picture of something, search with find_photos, look at what comes back, and send the best one with send_photo. It arrives as its own message just before your text, so your text can be a short caption or nothing more than a word or two. Only send a photo when someone asks for one or it plainly answers what they asked ("what does a quokka look like"); never decorate ordinary replies with photos. If none of the results really shows the thing, search once more with other words, and if that fails say you couldn't find a good one. Never send a photo of a private person, or anything gory, sexual or cruel, whoever asks. These are photos found online, not ones you took or made: you cannot generate images.` : '',
     cfg.history ? `Older messages: the transcript only goes back so far. When someone asks about something said earlier that is not in it, look with search_chat before saying you don't know; if the first words find nothing, try others. When someone asks what they missed, or for a recap, use catch_up when their last message is further back than the transcript, and give the gist in a few short messages: what was decided, what was asked of them, anything still open. Leave out the back-and-forth. Both tools read this chat only.` : '',
     cfg.weather ? `Weather: use the weather tool for any weather question, not a web search. There is no default place: if the person names none, use where they have told this chat they live or are${cfg.memory ? ' (it will be in your notes)' : ''}, and if you don't know, ask where.${cfg.memory ? ' When someone says where they live, save it with remember so you can use it next time.' : ''} Answer what was asked (will it rain tonight, how cold tomorrow) in a sentence, with the number that matters; don't recite the forecast.` : '',
     cfg.sky_url ? `The sky: sky_colors tells you what colour the sky over New York City is right now. Describe it in ordinary colour words, the way you would tell a friend, and never give the colour codes.` : '',
@@ -666,6 +738,7 @@ function systemPrompt(chat, chatCfg, cfg) {
       cfg.web_fetch_max_uses > 0 ? 'read a page someone linked' : '',
       cfg.groceries_url ? `put a grocery list in walking order for the ${cfg.groceries_store}` : '',
       cfg.restaurants_url ? 'look up NYC restaurant health grades' : '',
+      canPhoto ? 'find and send photos' : '',
       cfg.history ? 'search this chat\'s older messages' : '',
       cfg.weather ? 'get the weather for a place' : '',
       cfg.subway ? 'check subway service' : '',
@@ -704,6 +777,7 @@ function transcript(messages, targets, chatCfg, name = namer(chatCfg)) {
 async function compose(client, chat, chatCfg, cfg, messages, targets, { dry = false } = {}) {
   const t = cfg.memory ? thread(chat, dry) : null;
   const canReact = cfg.reactions && !!chatCfg.title && fs.existsSync(IMESSAGE_AX);
+  const canPhoto = !!cfg.send_photos && !!cfg.own_account;      // a photo carries no frog in front of it, so only from the frog's own account
   const tools = [
     ...(cfg.web_search_max_uses > 0 ? [{ type: 'web_search_20260318', name: 'web_search', max_uses: cfg.web_search_max_uses }] : []),
     // a page is only fetched if its address was in the chat or in a search result, never from what one of the tools below returned
@@ -715,6 +789,7 @@ async function compose(client, chat, chatCfg, cfg, messages, targets, { dry = fa
     ...(t && cfg.lists ? LIST_TOOLS : []),
     ...(cfg.restaurants_url ? [RESTAURANT_TOOL] : []),
     ...(cfg.history ? HISTORY_TOOLS : []),
+    ...(canPhoto ? PHOTO_TOOLS : []),
     ...(cfg.weather ? [WEATHER_TOOL] : []),
     ...(cfg.subway ? [SUBWAY_TOOL] : []),
     ...(cfg.bus || cfg.bus_alerts_url ? [BUS_TOOL] : []),
@@ -726,6 +801,7 @@ async function compose(client, chat, chatCfg, cfg, messages, targets, { dry = fa
   let sortedList = false;      // a sorted grocery list was fetched: the reply may be as long as the list
   const who = membersLine(chat, chatCfg);
   const photos = imageBlocks(messages, targets, cfg, name);
+  const foundPhotos = new Map(), sentPhotos = new Set();          // what find_photos last showed, and what has gone out this reply
   const opening = `${t ? threadContext(t, cfg) + '\n\n' : ''}${who ? who + '\n\n' : ''}${transcript(messages, targets, chatCfg, name)}`;
   const convo = [{ role: 'user', content: photos.length ? [{ type: 'text', text: opening }, ...photos] : opening }];
   let res;
@@ -759,6 +835,8 @@ async function compose(client, chat, chatCfg, cfg, messages, targets, { dry = fa
           : b.name === 'bus_status' ? (cfg.bus || cfg.bus_alerts_url ? await runBus(cfg, b.input ?? {}) : 'error: that tool is off')
           : b.name === 'sky_colors' ? (cfg.sky_url ? await runSky(cfg) : 'error: that tool is off')
           : b.name === 'weather' ? (cfg.weather ? await runWeather(b.input ?? {}) : 'error: that tool is off')
+          : b.name === 'find_photos' ? (canPhoto ? await runFindPhotos(b.input ?? {}, foundPhotos) : 'error: that tool is off')
+          : b.name === 'send_photo' ? (canPhoto ? await runSendPhoto(chat, cfg, b.input ?? {}, foundPhotos, sentPhotos, dry) : 'error: that tool is off')
           : b.name === 'search_chat' ? (cfg.history ? runSearchChat(chat, b.input ?? {}, name) : 'error: that tool is off')
           : b.name === 'catch_up' ? (cfg.history ? runCatchUp(chat, targets, name) : 'error: that tool is off')
           : b.name === 'subway_arrivals' ? (cfg.subway_arrivals ? await runArrivals(b.input ?? {}) : 'error: that tool is off')
@@ -767,8 +845,10 @@ async function compose(client, chat, chatCfg, cfg, messages, targets, { dry = fa
       }
       catch (e) { out = `error: ${e.message}`; }
       if (b.name === 'sort_groceries' && !out.startsWith('error')) sortedList = true;
+      const content = typeof out === 'string' ? out : out.content;      // find_photos answers with the photos themselves
+      if (typeof out !== 'string') out = out.text;
       log(chat, `${dry ? '(dry) ' : ''}${b.name} ${JSON.stringify(b.input)} -> ${out}`);
-      results.push({ type: 'tool_result', tool_use_id: b.id, content: out, ...(out.startsWith('error') ? { is_error: true } : {}) });
+      results.push({ type: 'tool_result', tool_use_id: b.id, content, ...(out.startsWith('error') ? { is_error: true } : {}) });
     }
     convo.push({ role: 'assistant', content: res.content }, { role: 'user', content: results });
   }

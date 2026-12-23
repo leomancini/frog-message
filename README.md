@@ -78,6 +78,10 @@ photos people send are shown to the bot (`"images": false` turns that off): the 
 
 when someone shares a link and asks about it, the bot can read the page (anthropic's web fetch tool, which like web search runs on their servers). it can only open addresses that appeared in the chat or in its search results. `"web_fetch_max_uses": 0` turns it off.
 
+### sending photos
+
+the bot can look for a photo online and send it (`find_photos`, then `send_photo`). the search goes to [openverse](https://openverse.org) (openly licensed photos, adult content filtered out, no key), and only the search words are sent. the bot is shown the results before it sends anything and can only send one of them; it never supplies an address itself. photos go out through `frog-messenger <chat> --file`, from `~/Pictures/frog-messenger` (messages will not send from a temporary folder), at most `max_photos` per reply. it needs `own_account`, because a photo has no 🐸 in front of it. `"send_photos": false` turns it off.
+
 ### older messages
 
 the bot is shown the last `context_messages` messages. beyond that it can search the chat's own history (`search_chat`: messages containing the words it gives) and read what was said since the person asking last wrote (`catch_up`, for "what did i miss"). both read that one chat only, through `frog-messenger --read <chat> --search` and `--limit`. `"history": false` turns them off.
