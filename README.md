@@ -70,7 +70,7 @@ each watched chat has its own folder, `~/.config/frog-messenger/threads/<chat>/`
 - `list.json`: the chat's shared list. anyone can ask it to add things, take them off, read the list back, or clear it; with the grocery tool on, "sort the list" sends it back in store order.
 - `reminders.json`: pending reminders, one-off or repeating (daily, weekdays, weekly, monthly, yearly). ask it to remind you of something and it schedules a message to that chat; the watcher sends it when it comes due, without another api call. a reminder is sent once. if the mac was off it goes out late, unless it is more than a day late, in which case it is dropped. at most 20 pending per thread, up to a year ahead.
 
-both are plain json you can read or edit by hand. set `"memory": false` in the config to turn the whole thing off. in a chat marked `"always": true` (a one-to-one chat) every message is answered, not only ones that address the frog.
+both are plain json you can read or edit by hand. set `"memory": false` in the config to turn the whole thing off. in a chat marked `"always": true` (a one-to-one chat) every message is answered, not only ones that address the frog. in a chat marked `"judge": true` the bot is shown every message and decides for itself whether to answer, staying quiet for most of them. to keep that cheap, a small model (`judge_model`, claude-haiku-5-5) first answers yes or no from the last `judge_context` (12) messages, and only a yes goes on to the full request; messages that name the frog skip the check.
 
 ### photos and links
 
