@@ -92,7 +92,7 @@ five optional tools, each off until set in the config, each asking one address a
 
 - `"restaurants_url"`: a [nyc-restaurant-ratings](https://github.com/leomancini/nyc-restaurant-ratings) server. the bot can look up a restaurant's health inspection grade.
 - `"subway": true`: current service alerts for a line, or all of them, from the mta's public feed.
-- `"bus": true`: the same for bus routes.
+- `"bus": true`: the same for bus routes. with `"bus_alerts_url"` set to a [nyc-bus-service-alerts-api](https://github.com/leomancini/nyc-bus-service-alerts-api) server, the alerts come from there instead (and from the mta feed if that fails and `bus` is on). that server needs a key: put `BUS_ALERTS_API_KEY=...` in `~/.config/frog-messenger/responder.env`, not in the config.
 - `"sky_url"`: a [nyc-sky-colors](https://nyc-sky-colors.fcc.lol) server. the bot can say what colour the sky over the city is right now.
 - `"subway_arrivals": true`: the next trains at any station, by name, from [subwaynow.app](https://subwaynow.app)'s public api (unofficial, built on the mta's feeds). there is no default station: the bot uses the one a person has told that chat is theirs, or asks.
 

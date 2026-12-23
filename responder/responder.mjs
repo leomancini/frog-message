@@ -60,6 +60,7 @@ const DEFAULTS = {
   weather: true,               // forecasts for a named place, from open-meteo.com (no key)
   subway: false,               // nyc subway service alerts, read from the mta's public feed
   bus: false,                  // nyc bus service alerts, from the same feed family
+  bus_alerts_url: '',          // or from a nyc-bus-service-alerts-api server; its key goes in responder.env as BUS_ALERTS_API_KEY, never in this file
   sky_url: '',                 // a nyc-sky-colors server: the colour of the sky over manhattan right now; empty = that tool is off
   subway_arrivals: false,      // the next trains at any nyc subway station, live, from subwaynow.app (the service behind goodservice.io)
   groceries_url: '',           // an endpoint that puts a grocery list in walking order for the store; empty = that tool is off
@@ -316,6 +317,43 @@ async function runAlerts(kind, input) {
   const names = all ? 'the subway' : `the ${[...want].join(', ')}`, max = all ? 14 : 8;
   if (!hits.length) return `No alerts in effect right now for ${names}: service is running normally as far as the MTA reports.${bus && [...want].some((r) => !known.has(r)) ? ' (A route with no alerts at all does not appear in the feed, so a misspelt route looks the same as a quiet one.)' : ''}`;
   return `MTA alerts in effect right now for ${names}${bus ? '' : ' (line names are in square brackets)'}:\n${hits.slice(0, max).map((h) => `${h.type} (${h.routes.join(', ')}): ${h.text}`).join('\n')}${hits.length > max ? `\n(${hits.length - max} more not shown)` : ''}${all ? '\nLines not mentioned have no alerts.' : ''}`;
+}
+
+// bus alerts from a nyc-bus-service-alerts-api server. the key stays in the environment:
+// it is never logged, never shown to the model, and never part of an error message
+async function runBusApi(cfg, input) {
+  const routes = [...new Set(String(input.routes ?? '').toUpperCase().split(/,|\bAND\b|&/).map((x) => x.replace(/\b(BUS(ES)?|SBS|SELECT|LTD|LIMITED|LOCAL)\b/g, '').replace(/[^A-Z0-9]/g, '')).filter(Boolean))].slice(0, 4);
+  if (!routes.length || routes.includes('ALL')) return 'error: name the bus route or routes to check, for example Q32';
+  const base = cfg.bus_alerts_url.replace(/\/+$/, ''), now = Date.now(), hits = [];
+  for (const route of routes) {
+    let j;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const res = await fetch(`${base}/alerts?routes=${encodeURIComponent(route)}&maxDuration=3650&apiKey=${encodeURIComponent(process.env.BUS_ALERTS_API_KEY)}`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(20000) }).catch(() => null);
+      if (!res) throw new Error('the bus alerts service could not be reached');
+      if (!res.ok) throw new Error(`the bus alerts service answered ${res.status}`);
+      j = await res.json();
+      // it answers from its cache and refreshes behind: if what came back is old, ask once more
+      if (now - Date.parse(j.cachedAt ?? 0) < 30 * 60e3) break;
+      await new Promise((r) => setTimeout(r, 2500));
+    }
+    for (const a of j.alerts ?? []) {
+      if (!(a.affectedRoutes ?? []).some((r) => String(r).toUpperCase().replace(/[^A-Z0-9]/g, '') === route)) continue;      // the service matches by prefix: Q3 would bring Q32
+      const start = Date.parse(a.effectiveStart ?? 0) || 0, end = Date.parse(a.effectiveEnd ?? '') || Infinity;
+      if (start > now || end < now) continue;
+      hits.push({ route, start, text: String(a.summary ?? '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 320) });
+    }
+  }
+  if (!hits.length) return `No alerts in effect right now for the ${routes.join(', ')}: service is running normally as far as the MTA reports. (A route that does not exist looks the same as a quiet one.)`;
+  hits.sort((x, y) => y.start - x.start);       // what started most recently first: long-running stop changes last
+  return `MTA bus alerts in effect right now for the ${routes.join(', ')}, newest first:\n${hits.slice(0, 8).map((h) => `${h.route} (since ${new Date(h.start).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}): ${h.text}`).join('\n')}${hits.length > 8 ? `\n(${hits.length - 8} more not shown)` : ''}`;
+}
+// the server when one is set up, and the mta's own feed if that fails or there is none
+async function runBus(cfg, input) {
+  if (cfg.bus_alerts_url && process.env.BUS_ALERTS_API_KEY) {
+    try { return await runBusApi(cfg, input); }
+    catch (e) { if (!cfg.bus) return `error: ${e.message}`; }
+  }
+  return cfg.bus ? runAlerts('bus', input) : 'error: the bus alerts key is missing (BUS_ALERTS_API_KEY in responder.env)';
 }
 
 // the sky over manhattan right now, as colours read off a live camera
@@ -619,7 +657,7 @@ function systemPrompt(chat, chatCfg, cfg) {
     cfg.weather ? `Weather: use the weather tool for any weather question, not a web search. There is no default place: if the person names none, use where they have told this chat they live or are${cfg.memory ? ' (it will be in your notes)' : ''}, and if you don't know, ask where.${cfg.memory ? ' When someone says where they live, save it with remember so you can use it next time.' : ''} Answer what was asked (will it rain tonight, how cold tomorrow) in a sentence, with the number that matters; don't recite the forecast.` : '',
     cfg.sky_url ? `The sky: sky_colors tells you what colour the sky over New York City is right now. Describe it in ordinary colour words, the way you would tell a friend, and never give the colour codes.` : '',
     cfg.restaurants_url ? `Restaurant grades: for a New York City restaurant's health inspection grade, use restaurant_grade and report the letter grade and when it was inspected. If several places match, say which one you mean or ask which they meant. It says nothing about how good the food is.` : '',
-    cfg.bus ? `Buses: for whether a New York City bus route is running normally, use bus_status with the route (for example Q32) and give the gist of what affects it.` : '',
+    cfg.bus || cfg.bus_alerts_url ? `Buses: for whether a New York City bus route is running normally, use bus_status with the route (for example Q32) and give the gist of what affects it.` : '',
     cfg.subway || cfg.subway_arrivals ? `The subway: ${cfg.subway ? 'for whether a line is running normally, delays, reroutes or planned work, use subway_status and give the gist of what affects the lines asked about, not every alert.' : ''}${cfg.subway_arrivals ? ` For when the next train comes, use subway_arrivals with the station. There is no default station: if the person names none, use the station they have told this chat is theirs${cfg.memory ? ' (it will be in your notes)' : ''}, and if there is none, ask which station.${cfg.memory ? ' When someone says which station is theirs ("my station is...", "i live by..."), save it with remember, with their name, so you can use it next time.' : ''} Give the next train or two for the line and direction asked about, not the whole board.` : ''} These are live, so never answer subway questions from memory.` : '',
     `What you can and cannot do: your only abilities are to ${[
       'send text to this chat',
@@ -631,7 +669,7 @@ function systemPrompt(chat, chatCfg, cfg) {
       cfg.history ? 'search this chat\'s older messages' : '',
       cfg.weather ? 'get the weather for a place' : '',
       cfg.subway ? 'check subway service' : '',
-      cfg.bus ? 'check bus service' : '',
+      cfg.bus || cfg.bus_alerts_url ? 'check bus service' : '',
       cfg.sky_url ? 'see the colour of the sky over NYC' : '',
       cfg.subway_arrivals ? 'see the next trains at a subway station' : '',
       cfg.memory ? 'keep notes about this thread' : '',
@@ -679,7 +717,7 @@ async function compose(client, chat, chatCfg, cfg, messages, targets, { dry = fa
     ...(cfg.history ? HISTORY_TOOLS : []),
     ...(cfg.weather ? [WEATHER_TOOL] : []),
     ...(cfg.subway ? [SUBWAY_TOOL] : []),
-    ...(cfg.bus ? [BUS_TOOL] : []),
+    ...(cfg.bus || cfg.bus_alerts_url ? [BUS_TOOL] : []),
     ...(cfg.sky_url ? [SKY_TOOL] : []),
     ...(cfg.subway_arrivals ? [ARRIVALS_TOOL] : []),
   ];
@@ -718,7 +756,7 @@ async function compose(client, chat, chatCfg, cfg, messages, targets, { dry = fa
           : ['add_to_list', 'remove_from_list', 'clear_list'].includes(b.name) ? (t && cfg.lists ? runListTool(t, cfg, b.name, b.input ?? {}, asker) : 'error: lists are off')
           : b.name === 'restaurant_grade' ? (cfg.restaurants_url ? await runRestaurants(cfg, b.input ?? {}) : 'error: that tool is off')
           : b.name === 'subway_status' ? (cfg.subway ? await runAlerts('subway', b.input ?? {}) : 'error: that tool is off')
-          : b.name === 'bus_status' ? (cfg.bus ? await runAlerts('bus', b.input ?? {}) : 'error: that tool is off')
+          : b.name === 'bus_status' ? (cfg.bus || cfg.bus_alerts_url ? await runBus(cfg, b.input ?? {}) : 'error: that tool is off')
           : b.name === 'sky_colors' ? (cfg.sky_url ? await runSky(cfg) : 'error: that tool is off')
           : b.name === 'weather' ? (cfg.weather ? await runWeather(b.input ?? {}) : 'error: that tool is off')
           : b.name === 'search_chat' ? (cfg.history ? runSearchChat(chat, b.input ?? {}, name) : 'error: that tool is off')
