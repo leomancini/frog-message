@@ -67,9 +67,24 @@ in the same chats (the ones with a `"title"`), the bot can edit one of its own m
 each watched chat has its own folder, `~/.config/frog-messenger/threads/<chat>/`, so nothing noted in one thread is shown in another:
 
 - `memory.json`: short notes the model chose to keep (a fact about someone, a preference, a decision). every request shows it that thread's notes; it can add one or forget one. at most 60 notes per thread, 300 characters each.
-- `reminders.json`: pending reminders. ask it to remind you of something and it schedules a message to that chat; the watcher sends it when it comes due, without another api call. a reminder is sent once. if the mac was off it goes out late, unless it is more than a day late, in which case it is dropped. at most 20 pending per thread, up to a year ahead.
+- `list.json`: the chat's shared list. anyone can ask it to add things, take them off, read the list back, or clear it; with the grocery tool on, "sort the list" sends it back in store order.
+- `reminders.json`: pending reminders, one-off or repeating (daily, weekdays, weekly, monthly, yearly). ask it to remind you of something and it schedules a message to that chat; the watcher sends it when it comes due, without another api call. a reminder is sent once. if the mac was off it goes out late, unless it is more than a day late, in which case it is dropped. at most 20 pending per thread, up to a year ahead.
 
 both are plain json you can read or edit by hand. set `"memory": false` in the config to turn the whole thing off. in a chat marked `"always": true` (a one-to-one chat) every message is answered, not only ones that address the frog.
+
+### photos and links
+
+photos people send are shown to the bot (`"images": false` turns that off): the ones on the message it is answering, then the most recent others, up to `max_images`. each is converted to a jpeg with `sips` first, so heic from an iphone works. it sees still images only.
+
+when someone shares a link and asks about it, the bot can read the page (anthropic's web fetch tool, which like web search runs on their servers). it can only open addresses that appeared in the chat or in its search results. `"web_fetch_max_uses": 0` turns it off.
+
+### nyc lookups
+
+three optional tools, each off until set in the config, each asking one address a fixed question with nothing from the chat in it:
+
+- `"restaurants_url"`: a [nyc-restaurant-ratings](https://github.com/leomancini/nyc-restaurant-ratings) server. the bot can look up a restaurant's health inspection grade.
+- `"subway": true`: current service alerts for a line, or all of them, from the mta's public feed.
+- `"subway_arrivals_url"`: a subway-sign backend address for one sign. the bot can say when the next trains come at that sign's stops; `"subway_arrivals_place"` says where that is.
 
 ### grocery lists
 

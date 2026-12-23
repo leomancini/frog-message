@@ -192,7 +192,8 @@ try:
         m.is_from_me, coalesce(h.id,'?'), m.text, m.attributedBody,
         (select count(*) from message_attachment_join a where a.message_id=m.ROWID),
         m.associated_message_type, o.text, o.attributedBody, m.date/1000000000+978307200, o.is_from_me,
-        m.associated_message_emoji, t.ROWID, t.text, t.attributedBody, t.is_from_me
+        m.associated_message_emoji, t.ROWID, t.text, t.attributedBody, t.is_from_me,
+        (select group_concat(coalesce(a.filename,'') || char(31) || coalesce(a.mime_type,''), char(30)) from message_attachment_join aj join attachment a on a.ROWID=aj.attachment_id where aj.message_id=m.ROWID)
         from message m left join message o on o.guid=m.thread_originator_guid
         left join message t on m.associated_message_type>=2000 and t.guid = case when m.associated_message_guid like 'bp:%' then substr(m.associated_message_guid, 4) else substr(m.associated_message_guid, instr(m.associated_message_guid, '/') + 1) end
         join chat_message_join j on j.message_id=m.ROWID join chat c on c.ROWID=j.chat_id
@@ -201,10 +202,12 @@ try:
 except sqlite3.Error as e:
     sys.exit(f"frog-messenger: couldn't read the messages database ({e}). the terminal needs full disk access.")
 KINDS = {0: 'heart', 1: 'thumbs-up', 2: 'thumbs-down', 3: 'haha', 4: 'exclamation', 5: 'question', 7: 'sticker'}
-for rid, when, mine, who, text, blob, files, assoc, otext, oblob, epoch, omine, emoji, tid, ttext, tblob, tmine in reversed(rows):
+for rid, when, mine, who, text, blob, files, assoc, otext, oblob, epoch, omine, emoji, tid, ttext, tblob, tmine, paths in reversed(rows):
     if as_json:
         print(json.dumps({"id": rid, "time": epoch, "from": "me" if mine else who,
             "text": body(text, blob).replace("\ufffc", "").strip(), "attachments": files,
+            # where each attachment is on this mac, and what kind of file it is
+            "files": [{"path": os.path.expanduser(f.split("\x1f")[0]), "mime": f.split("\x1f")[1]} for f in (paths or "").split("\x1e") if f.split("\x1f")[0]],
             "reaction": bool(assoc), "reply_to": body(otext, oblob).replace("\ufffc", "").strip() or None, "reply_to_me": bool(omine),
             # for a reaction: which one, whether it was taken off, and the message it is on
             **({"reaction_kind": emoji if assoc % 1000 == 6 else KINDS.get(assoc % 1000, "other"), "reaction_removed": assoc >= 3000,
