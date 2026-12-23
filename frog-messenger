@@ -1,38 +1,97 @@
 #!/bin/zsh
-# frog-message — send a text from this mac over imessage (Messages.app),
+# frog-messenger — send a text from this mac over imessage (Messages.app),
 # whatsapp (WhatsApp.app) or telegram (Telegram.app).
 # every message goes out with 🐸 in front of it, unless that is switched off for
-# a platform in ~/.config/frog-message/settings (e.g. `imessage_prefix = off`,
+# a platform in ~/.config/frog-messenger/settings (e.g. `imessage_prefix = off`,
 # for when messages is signed into an account of the frog's own).
 #
-#   frog-message <recipient> <text>...   send a text (the words are joined with spaces)
-#   frog-message <recipient> -           read the text from stdin
-#   frog-message -n ...                  dry run: show what would be sent
-#   frog-message --rehearse ...          whatsapp/telegram: do every step except the final send
-#   frog-message --read <recipient>      show the last 20 messages in that conversation
-#   frog-message --read <recipient> --after <id>   only messages newer than that id
-#   frog-message --read <recipient> --json         one json object per line, for programs
-#   frog-message --read <recipient> --members      who is in that conversation, one per line
-#   frog-message --list                  list saved recipients
-#   frog-message --chats <name>          find imessage group chat ids by name
+#   frog-messenger <recipient> <text>...   send a text (the words are joined with spaces)
+#   frog-messenger <recipient> -           read the text from stdin
+#   frog-messenger -n ...                  dry run: show what would be sent
+#   frog-messenger --rehearse ...          whatsapp/telegram: do every step except the final send
+#   frog-messenger --read <recipient>      show the last 20 messages in that conversation
+#   frog-messenger --read <recipient> --after <id>   only messages newer than that id
+#   frog-messenger --read <recipient> --json         one json object per line, for programs
+#   frog-messenger --read <recipient> --members      who is in that conversation, one per line
+#   frog-messenger --list                  list saved recipients
+#   frog-messenger --chats <name>          find imessage group chat ids by name
 #
-# <recipient> is a name from ~/.config/frog-message/recipients, a phone number,
+# <recipient> is a name from ~/.config/frog-messenger/recipients, a phone number,
 # an email address, or an imessage group chat id. saved names can also point at
 # whatsapp (whatsapp:<chat name>, or whatsapp:<phone>|<chat name>) or telegram
 # (telegram:<phone>|<chat title>). --read is imessage only.
+#
+# the responder: answers chosen imessage chats through the claude api when the
+# frog is addressed. see responder/responder.mjs.
+#   frog-messenger responder start | stop     run it in the background (launchd) / stop it
+#   frog-messenger responder off | on         kill switch: stop / resume replies without stopping the service
+#   frog-messenger responder status           what it's watching, replies this hour, last log lines
+#   frog-messenger responder try <chat> <text>    show what it would say; sends nothing, saves nothing
+#   frog-messenger responder notes [chat]         what it remembers and the reminders it holds, per thread
+#   frog-messenger responder run | once       run in this terminal
 #
 # it never sends to wechat.
 
 setopt extendedglob
 
 SCRIPT="${0:A}"
-RECIPIENTS="$HOME/.config/frog-message/recipients"
+RECIPIENTS="$HOME/.config/frog-messenger/recipients"
 CHANNELS="${SCRIPT:h}/channels"
 FROG="🐸"
 
-usage() { sed -n '2,24p' "$SCRIPT" | sed 's/^# \{0,1\}//' >&2; exit 1; }
-die() { echo "frog-message: $*" >&2; exit 1; }
+usage() { sed -n '2,34p' "$SCRIPT" | sed 's/^# \{0,1\}//' >&2; exit 1; }
+die() { echo "frog-messenger: $*" >&2; exit 1; }
 saved() { grep -v '^[[:space:]]*\(#\|$\)' "$RECIPIENTS" 2>/dev/null; }
+
+# --- the responder ---
+if [[ "$1" == responder ]]; then
+  shift
+  here="${SCRIPT:h}"
+  label="gd.leo.frog-messenger"
+  plist="$HOME/Library/LaunchAgents/$label.plist"
+  logf="$HOME/Library/Logs/frog-messenger.log"
+  node="$(command -v node)"
+  [[ -x "$node" ]] || node="$(print -l $HOME/.nvm/versions/node/*/bin/node(N) | tail -1)"
+  [[ -x "$node" ]] || die "node not found"
+  # an api key can live here (chmod 600) instead of the environment
+  envf="$HOME/.config/frog-messenger/responder.env"
+  [[ -f "$envf" ]] && { set -a; source "$envf"; set +a; }
+  case "$1" in
+    start)
+      mkdir -p "${plist:h}" "${logf:h}"
+      cat > "$plist" <<PL
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$label</string>
+  <key>ProgramArguments</key><array><string>$node</string><string>$here/responder/responder.mjs</string><string>run</string></array>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>${node:h}:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>StandardOutPath</key><string>$logf</string>
+  <key>StandardErrorPath</key><string>$logf</string>
+</dict></plist>
+PL
+      # stopping takes a moment; starting too soon fails, so wait for it to be gone and retry
+      launchctl bootout "gui/$UID/$label" 2>/dev/null
+      for i in 1 2 3 4 5 6 7 8 9 10; do launchctl print "gui/$UID/$label" >/dev/null 2>&1 || break; sleep 0.5; done
+      ok=""; for i in 1 2 3 4 5; do launchctl bootstrap "gui/$UID" "$plist" 2>/dev/null && { ok=1; break; }; sleep 1; done
+      [[ -n "$ok" ]] || die "couldn't start the responder service"
+      echo "started. log: $logf"
+      echo "note: launchd runs $node directly; it needs full disk access (system settings > privacy & security) to read messages." ;;
+    stop)
+      launchctl bootout "gui/$UID/$label" 2>/dev/null; rm -f "$plist"; echo "stopped" ;;
+    status)
+      launchctl print "gui/$UID/$label" >/dev/null 2>&1 && echo "service: running" || echo "service: not running"
+      "$node" "$here/responder/responder.mjs" status
+      [[ -f "$logf" ]] && { echo "--- last log lines"; tail -5 "$logf"; } ;;
+    off|on|try|notes|run|once)
+      exec "$node" "$here/responder/responder.mjs" "$@" ;;
+    *) usage ;;
+  esac
+  exit
+fi
 
 zparseopts -D -E -F -- n=dry -dry-run=dry -rehearse=rehearse -list=list -read=read -json=json -members=members -after:=after -chats:=chats h=help -help=help || usage
 (( $#help )) && usage
@@ -98,13 +157,13 @@ elif [[ "$target" == telegram:* ]]; then
   [[ -n "$tg_phone" && "$spec" == *"|"* && -n "$tg_title" ]] || die "bad telegram recipient '$who': want telegram:<phone>|<chat title>"
 elif [[ "$target" == [a-zA-Z]##:* ]]; then
   # wechat and anything else: refused, not guessed at. never add wechat here
-  die "'$who' points at an app frog-message doesn't send to. nothing was sent."
+  die "'$who' points at an app frog-messenger doesn't send to. nothing was sent."
 elif [[ "$target" == *";+;"* ]]; then kind=chat
 else kind=person; fi
 # the frog goes in front unless switched off for this platform in the settings file
 if (( ! $#read )); then
   platform=$kind; [[ $kind == chat || $kind == person ]] && platform=imessage
-  prefix="$(sed -n "s/^[[:space:]]*${platform}_prefix[[:space:]]*=[[:space:]]*//p" "$HOME/.config/frog-message/settings" 2>/dev/null | tail -1)"
+  prefix="$(sed -n "s/^[[:space:]]*${platform}_prefix[[:space:]]*=[[:space:]]*//p" "$HOME/.config/frog-messenger/settings" 2>/dev/null | tail -1)"
   [[ "${prefix:l}" == (off|no|false|0) ]] || text="$FROG $text"
 fi
 (( $#read )) && [[ $kind == whatsapp || $kind == telegram ]] && die "--read only works for imessage conversations."
@@ -140,7 +199,7 @@ try:
         left join handle h on h.ROWID=m.handle_id
         where {col}=? and m.ROWID>? order by m.ROWID desc limit ?""", (target, after, 200 if after else 20)).fetchall()
 except sqlite3.Error as e:
-    sys.exit(f"frog-message: couldn't read the messages database ({e}). the terminal needs full disk access.")
+    sys.exit(f"frog-messenger: couldn't read the messages database ({e}). the terminal needs full disk access.")
 KINDS = {0: 'heart', 1: 'thumbs-up', 2: 'thumbs-down', 3: 'haha', 4: 'exclamation', 5: 'question', 7: 'sticker'}
 for rid, when, mine, who, text, blob, files, assoc, otext, oblob, epoch, omine, emoji, tid, ttext, tblob, tmine in reversed(rows):
     if as_json:

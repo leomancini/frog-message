@@ -1,5 +1,5 @@
 {
-  "name": "frog-responder",
+  "name": "frog-messenger-responder",
   "private": true,
   "type": "module",
   "description": "answers imessage chats through the claude api when the frog is addressed",

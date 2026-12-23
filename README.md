@@ -1,20 +1,20 @@
-# frog-message
+# frog-messenger
 
 send a text from this mac over imessage, whatsapp or telegram. every message goes out with 🐸 in front of it.
 
 ```
-frog-message <recipient> <text>...   send a text
-frog-message <recipient> -           read the text from stdin
-frog-message -n ...                  dry run
-frog-message --rehearse ...          whatsapp/telegram: everything except the final send
-frog-message --read <recipient>      last 20 messages in that conversation
-frog-message --read <recipient> --after <id>   only newer than that id
-frog-message --list                  saved recipients
-frog-message --read <recipient> --members      who is in that conversation
-frog-message --chats <name>          find group chat ids by name
+frog-messenger <recipient> <text>...   send a text
+frog-messenger <recipient> -           read the text from stdin
+frog-messenger -n ...                  dry run
+frog-messenger --rehearse ...          whatsapp/telegram: everything except the final send
+frog-messenger --read <recipient>      last 20 messages in that conversation
+frog-messenger --read <recipient> --after <id>   only newer than that id
+frog-messenger --list                  saved recipients
+frog-messenger --read <recipient> --members      who is in that conversation
+frog-messenger --chats <name>          find group chat ids by name
 ```
 
-recipients are names from `~/.config/frog-message/recipients` (see `recipients.example`), phone numbers, email addresses, or group chat ids.
+recipients are names from `~/.config/frog-messenger/recipients` (see `recipients.example`), phone numbers, email addresses, or group chat ids.
 
 mac only. imessage goes through Messages.app, so the terminal needs permission to control Messages. `--read` and `--chats` read the messages database and need full disk access; `--read` is imessage only.
 
@@ -22,31 +22,31 @@ whatsapp and telegram have no scripting interface, so `channels/` drives the app
 
 it never sends to wechat.
 
-install: `ln -s "$PWD/frog-message" ~/.local/bin/frog-message`
+install: `ln -s "$PWD/frog-messenger" ~/.local/bin/frog-messenger`
 
-## frog-responder
+## frog-messenger responder
 
 optional: answers chosen imessage chats through the claude api, but only when the frog is addressed. a message counts as addressed if it contains one of the trigger words (`frog`, `froggy`, `claude`, 🐸 by default) or is an inline reply to one of the frog's messages.
 
 ```
-frog-responder start | stop        run it in the background (launchd) / stop it
-frog-responder off | on            kill switch for replies
-frog-responder status              what it's watching, replies this hour, last log lines
-frog-responder try <chat> <text>   show what it would say; sends nothing, saves nothing
-frog-responder notes [chat]        what it remembers and the reminders it holds
+frog-messenger responder start | stop        run it in the background (launchd) / stop it
+frog-messenger responder off | on            kill switch for replies
+frog-messenger responder status              what it's watching, replies this hour, last log lines
+frog-messenger responder try <chat> <text>   show what it would say; sends nothing, saves nothing
+frog-messenger responder notes [chat]        what it remembers and the reminders it holds
 ```
 
-setup: `cd responder && npm install`, copy `responder/responder.example.json` to `~/.config/frog-message/responder.json` and list the chats (names from the recipients file), then give it claude api credentials: sign in with `ant auth login`, or put `ANTHROPIC_API_KEY=...` in `~/.config/frog-message/responder.env` (chmod 600).
+setup: `cd responder && npm install`, copy `responder/responder.example.json` to `~/.config/frog-messenger/responder.json` and list the chats (names from the recipients file), then give it claude api credentials: sign in with `ant auth login`, or put `ANTHROPIC_API_KEY=...` in `~/.config/frog-messenger/responder.env` (chmod 600).
 
-what it can do is small on purpose. its only output is text, and the only thing done with that text is to send it back to the chat it came from. web search, if on, runs on anthropic's servers. the only tools that run on the mac are for notes and reminders, which read and write two json files per thread, and for tapbacks, which can add a reaction to a message in that chat. nothing else, apart from the grocery tool below if you turn it on. people in the chat are shown to the model by the names in the config, not by phone number. there is no reply limit for the chats in the config unless you set one (`max_replies_per_hour`, for everything or in one chat's entry). it never answers history or messages more than ten minutes old, and `frog-responder off` stops replies immediately.
+what it can do is small on purpose. its only output is text, and the only thing done with that text is to send it back to the chat it came from. web search, if on, runs on anthropic's servers. the only tools that run on the mac are for notes and reminders, which read and write two json files per thread, and for tapbacks, which can add a reaction to a message in that chat. nothing else, apart from the grocery tool below if you turn it on. people in the chat are shown to the model by the names in the config, not by phone number. there is no reply limit for the chats in the config unless you set one (`max_replies_per_hour`, for everything or in one chat's entry). it never answers history or messages more than ten minutes old, and `frog-messenger responder off` stops replies immediately.
 
 what people write in the chat is sent to the claude api, so only watch chats where that is fine.
 
 ### style and tapbacks
 
-it types in all lowercase apart from acronyms, code and links, and never uses the frog emoji itself (the only frog is the prefix `frog-message` adds, when that is on).
+it types in all lowercase apart from acronyms, code and links, and never uses the frog emoji itself (the only frog is the prefix `frog-messenger` adds, when that is on).
 
-give a chat a `"title"` in the config (the name messages shows for it) and the bot can also add a tapback to someone's message: heart, thumbs up, thumbs down, ha ha, exclamation or question. it can also react with any single emoji. messages only offers that through its emoji picker, whose results can't be read as text, so the helper searches the picker by the emoji's name, finds the exact emoji in the results by comparing a picture of the picker's window against the emoji drawn locally, and checks the messages database afterwards; if it can't find the emoji it sends nothing and the bot falls back to a classic tapback or words. skin tones are never chosen: an emoji that has them goes out in the tone saved in macos for it (plain if none is saved). this part needs screen recording access as well. it does this through accessibility with messages in the background, without typing or taking keyboard focus, via `channels/imessage-ax` (built by `channels/build.sh`). the process that runs the bot needs accessibility access: the terminal if you use `frog-responder run`, `node` if you use `frog-responder start`. set `"reactions": false` to turn it off.
+give a chat a `"title"` in the config (the name messages shows for it) and the bot can also add a tapback to someone's message: heart, thumbs up, thumbs down, ha ha, exclamation or question. it can also react with any single emoji. messages only offers that through its emoji picker, whose results can't be read as text, so the helper searches the picker by the emoji's name, finds the exact emoji in the results by comparing a picture of the picker's window against the emoji drawn locally, and checks the messages database afterwards; if it can't find the emoji it sends nothing and the bot falls back to a classic tapback or words. skin tones are never chosen: an emoji that has them goes out in the tone saved in macos for it (plain if none is saved). this part needs screen recording access as well. it does this through accessibility with messages in the background, without typing or taking keyboard focus, via `channels/imessage-ax` (built by `channels/build.sh`). the process that runs the bot needs accessibility access: the terminal if you use `frog-messenger responder run`, `node` if you use `frog-messenger responder start`. set `"reactions": false` to turn it off.
 
 replies are kept short: each message about `max_message_chars` (110) characters, and a longer answer goes out as up to `max_messages` (4) separate messages instead of one long one.
 
@@ -56,11 +56,15 @@ it can attach a message to an earlier one as an inline reply (`imessage-ax reply
 
 on every request it is told who is in the chat, by name only: members with a name under `people` in the config are listed, anyone else is only counted, and numbers and emails are never passed on. the list is read fresh each time, so a chat it is added to, or a change in members, needs no setup.
 
-it also sees reactions other people put on messages: they appear in the transcript it reads, and a reaction on one of the bot's own messages counts as addressing it. it is told that almost all of them need nothing back, and to answer only when the reaction asks for it (a question mark, a thumbs down). `frog-responder try <chat> reaction:<kind>` shows what it would do. `frog-message --read --json` reports, for a reaction, `reaction_kind`, `reaction_removed`, `reaction_to_id`, `reaction_to` and `reaction_to_me`.
+it also sees reactions other people put on messages: they appear in the transcript it reads, and a reaction on one of the bot's own messages counts as addressing it. it is told that almost all of them need nothing back, and to answer only when the reaction asks for it (a question mark, a thumbs down). `frog-messenger responder try <chat> reaction:<kind>` shows what it would do. `frog-messenger --read --json` reports, for a reaction, `reaction_kind`, `reaction_removed`, `reaction_to_id`, `reaction_to` and `reaction_to_me`.
+
+### edits
+
+in the same chats (the ones with a `"title"`), the bot can edit one of its own messages for 15 minutes after sending it, which is as long as messages allows: ask it to change or reformat something it just sent and it rewrites that message in place instead of sending another. people see it marked as edited. it can never edit anyone else's message, delete, or unsend. `"edits": false` in the config turns this off.
 
 ### memory and reminders
 
-each watched chat has its own folder, `~/.config/frog-message/threads/<chat>/`, so nothing noted in one thread is shown in another:
+each watched chat has its own folder, `~/.config/frog-messenger/threads/<chat>/`, so nothing noted in one thread is shown in another:
 
 - `memory.json`: short notes the model chose to keep (a fact about someone, a preference, a decision). every request shows it that thread's notes; it can add one or forget one. at most 60 notes per thread, 300 characters each.
 - `reminders.json`: pending reminders. ask it to remind you of something and it schedules a message to that chat; the watcher sends it when it comes due, without another api call. a reminder is sent once. if the mac was off it goes out late, unless it is more than a day late, in which case it is dropped. at most 20 pending per thread, up to a year ahead.

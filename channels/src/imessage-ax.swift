@@ -4,6 +4,7 @@
 //   imessage-ax request-access
 //   imessage-ax reply <conversation name> <message text> <reply text>     an inline reply attached to that message
 //   imessage-ax mark-read <conversation name>
+//   imessage-ax edit <conversation name> <message text> <new text>        changes one of my own messages (messages allows it for 15 minutes after sending)
 // <conversation name> is the name Messages shows for the chat (a group's name, or
 // a person's name). <message text> is the start of the message to react to; the
 // newest message from someone else that matches is used. <reaction> is one of:
@@ -14,7 +15,8 @@
 // messages only, never to whatever app is in front), the exact emoji is found
 // in the results by image comparison (needs screen recording access), and the
 // messages database is checked afterwards. if a different emoji landed anyway,
-// it is taken off again and the command fails. the only things it will do to a message are add or remove a tapback.
+// it is taken off again and the command fails. the only things it will do to a message are add or remove a tapback,
+// reply to it, or (my own messages only) edit its text. it never deletes or unsends.
 import AppKit
 import ApplicationServices
 
@@ -63,13 +65,13 @@ if a.count == 3 && a[1] == "mark-read" {
   guard let act = actions(row).first(where: { $0.hasPrefix("Name:Mark as Read\n") }) else { print("already read"); exit(0) }
   exit(AXUIElementPerformAction(row, act as CFString) == .success ? 0 : 3)
 }
-guard a.count == 5, a[1] == "react" || a[1] == "reply" else { die("usage: imessage-ax react <conversation name> <message text> <reaction>\n       imessage-ax reply <conversation name> <message text> <reply text>", 2) }
-let replying = a[1] == "reply"
+guard a.count == 5, ["react", "reply", "edit"].contains(a[1]) else { die("usage: imessage-ax react <conversation name> <message text> <reaction>\n       imessage-ax reply <conversation name> <message text> <reply text>\n       imessage-ax edit <conversation name> <message text> <new text>", 2) }
+let replying = a[1] == "reply", editing = a[1] == "edit"
 let conversation = clean(a[2]), wanted = clean(a[3])
 // an emoji without its skin tone. skin tones are never chosen here: the picker uses the tone saved in macos for that emoji
 func plain(_ s: String) -> String { String(String.UnicodeScalarView(s.unicodeScalars.filter { $0.value != 0xFE0F && !(0x1F3FB...0x1F3FF).contains($0.value) })) }
 func bare(_ s: String) -> String { String(String.UnicodeScalarView(s.unicodeScalars.filter { $0.value != 0xFE0F })) }
-let isEmoji = !replying && REACTIONS[a[4]] == nil
+let isEmoji = !replying && !editing && REACTIONS[a[4]] == nil
 if isEmoji {
   guard a[4].count == 1, let f = a[4].unicodeScalars.first, f.properties.isEmoji, f.value > 0xFF || a[4].unicodeScalars.count > 1
   else { die("unknown reaction \(a[4]). one of: \(REACTIONS.keys.sorted().joined(separator: ", ")), or a single emoji", 2) }
@@ -79,7 +81,7 @@ guard !wanted.isEmpty else { die("no message text given") }
 
 // one reaction at a time: two runs driving the same messages window would trip over
 // each other. the lock is held until this process exits, however it exits.
-let lockPath = NSHomeDirectory() + "/Library/Caches/frog-message-imessage-ax.lock"
+let lockPath = NSHomeDirectory() + "/Library/Caches/frog-messenger-imessage-ax.lock"
 let lockFd = open(lockPath, O_CREAT | O_RDWR, 0o600)
 if lockFd >= 0 {
   var got = false
@@ -123,15 +125,17 @@ func extraWindows() -> [AXUIElement] { (attr(root, kAXWindowsAttribute) as? [AXU
 func overlayOpen() -> Bool { !extraWindows().isEmpty || all(window()).contains { s($0, kAXRoleAttribute) == "AXPopover" || s($0, "AXIdentifier") == "TapbackPickerCollectionView" } }
 func closeOverlays() { for _ in 0..<5 { if !overlayOpen() { return }; key(53); usleep(600_000) } }
 closeOverlays()
+func button(_ name: String) -> AXUIElement? { all(window()).first { s($0, kAXRoleAttribute) == "AXButton" && s($0, kAXDescriptionAttribute) == name } }
+if let b = button("Cancel edit") { AXUIElementPerformAction(b, kAXPressAction as CFString); usleep(600_000) }   // an edit left open
 if let b = all(window()).first(where: { s($0, kAXRoleAttribute) == "AXButton" && s($0, kAXDescriptionAttribute) == "Dismiss replies" }) { AXUIElementPerformAction(b, kAXPressAction as CFString); usleep(600_000) }   // a reply view left open hides the other messages
 
-// the newest bubble from someone else whose text starts with the wanted text
+// the newest bubble from someone else (for an edit: of my own) whose text starts with the wanted text
 // a message that has just arrived takes a few seconds to show up in a messages
 // window that is in the background, so keep looking for a while
 let wantKey = String(wanted.prefix(60))
 func lookForBubble() -> AXUIElement? {
   guard let t = first(all(window()), id: "TranscriptCollectionView") else { return nil }
-  return all(t).filter { ["Sticker", "BigEmojiIdentifier"].contains(s($0, "AXIdentifier")) }.last(where: { let d = s($0, kAXDescriptionAttribute); return !d.hasPrefix("Your ") && d.contains(", " + wantKey) })
+  return all(t).filter { ["Sticker", "BigEmojiIdentifier"].contains(s($0, "AXIdentifier")) }.last(where: { let d = s($0, kAXDescriptionAttribute); return d.hasPrefix("Your ") == editing && d.contains(", " + wantKey) })
 }
 // only bubbles on screen exist for accessibility, and the transcript doesn't always follow
 // new messages (after an inline reply it stays where it was), so go to the bottom first
@@ -143,6 +147,32 @@ var found: AXUIElement?
 for i in 0..<24 { if i % 4 == 0 { scrollToBottom() }; found = lookForBubble(); if found != nil { break }; usleep(500_000) }
 guard let bubble = found else { die("couldn't find that message on screen") }
 
+if editing {
+  // the bubble's own "Edit" action opens a text field holding the message, with "Send edit" and
+  // "Cancel edit" buttons. it works with messages in the background. messages only offers it on
+  // my own messages, for 15 minutes after they were sent
+  let text = a[4].trimmingCharacters(in: .whitespacesAndNewlines)
+  guard !text.isEmpty else { die("no new text given") }
+  guard s(window(), kAXTitleAttribute) == conversation else { die("the conversation changed. nothing done.") }
+  guard let act = actions(bubble).first(where: { $0.hasPrefix("Name:Edit\n") }) else { die("that message can't be edited (too old, or not an imessage)", 4) }
+  let row = Int(ProcessInfo.processInfo.environment["IMESSAGE_AX_MESSAGE_ID"] ?? "") ?? 0
+  let stamp = row > 0 ? sql("select date_edited from message where ROWID=\(row)") : ""
+  func cancel() { if let b = button("Cancel edit") { AXUIElementPerformAction(b, kAXPressAction as CFString) } else { key(53) } }
+  AXUIElementPerformAction(bubble, act as CFString)
+  // the edit field is the text field that now holds the message
+  var field: AXUIElement?
+  for _ in 0..<20 { usleep(200_000); field = all(window()).first { s($0, kAXRoleAttribute) == "AXTextField" && s($0, "AXIdentifier") != "messageBodyField" && s($0, kAXValueAttribute).hasPrefix(wantKey) }; if field != nil { break } }
+  guard let field, button("Send edit") != nil else { cancel(); die("the edit box didn't open", 3) }
+  guard AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, text as CFString) == .success else { cancel(); die("couldn't fill in the edit", 3) }
+  usleep(400_000)
+  guard s(field, kAXValueAttribute) == clean(text), let send = button("Send edit") else { cancel(); die("the edit box didn't take the text. nothing changed.", 3) }
+  AXUIElementPerformAction(send, kAXPressAction as CFString)
+  var done = false
+  for _ in 0..<24 { usleep(250_000); if row > 0 ? sql("select date_edited from message where ROWID=\(row)") != stamp : button("Send edit") == nil { done = true; break } }
+  if button("Cancel edit") != nil { cancel() }
+  guard done else { die("the edit doesn't show as saved", 5) }
+  print("ok"); exit(0)
+}
 if replying {
   // an inline reply. the "Reply…" action on the bubble does nothing while messages is in the
   // background, but the same item in the bubble's context menu works. the menu is on screen
