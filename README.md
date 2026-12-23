@@ -84,7 +84,7 @@ three optional tools, each off until set in the config, each asking one address 
 
 - `"restaurants_url"`: a [nyc-restaurant-ratings](https://github.com/leomancini/nyc-restaurant-ratings) server. the bot can look up a restaurant's health inspection grade.
 - `"subway": true`: current service alerts for a line, or all of them, from the mta's public feed.
-- `"subway_arrivals_url"`: a subway-sign backend address for one sign. the bot can say when the next trains come at that sign's stops; `"subway_arrivals_place"` says where that is.
+- `"subway_arrivals": true`: the next trains at any station, by name, from [subwaynow.app](https://subwaynow.app)'s public api (unofficial, built on the mta's feeds). there is no default station: the bot uses the one a person has told that chat is theirs, or asks.
 
 ### grocery lists
 

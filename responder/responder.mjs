@@ -57,8 +57,7 @@ const DEFAULTS = {
   max_list_items: 100,
   restaurants_url: '',         // a nyc-restaurant-ratings server, for health inspection grades; empty = that tool is off
   subway: false,               // nyc subway service alerts, read from the mta's public feed
-  subway_arrivals_url: '',     // a subway-sign backend address (one sign: the next trains at its stops); empty = that tool is off
-  subway_arrivals_place: '',   // where that sign's stops are, in words, e.g. "Court Sq"
+  subway_arrivals: false,      // the next trains at any nyc subway station, live, from subwaynow.app (the service behind goodservice.io)
   groceries_url: '',           // an endpoint that puts a grocery list in walking order for the store; empty = that tool is off
   groceries_store: "Trader Joe's in Long Island City",   // how the bot is told to describe what the order is for
   max_list_chars: 3000,        // a sorted grocery list may be this long, in place of max_reply_chars
@@ -308,21 +307,64 @@ async function runSubway(input) {
   return `MTA alerts in effect right now for ${names} (line names are in square brackets):\n${hits.slice(0, all ? 14 : 8).map((h) => `${h.type} (${h.routes.join(', ')}): ${h.text}`).join('\n')}${hits.length > (all ? 14 : 8) ? `\n(${hits.length - (all ? 14 : 8)} more not shown)` : ''}${all ? '\nLines not mentioned have no alerts.' : ''}`;
 }
 
-// the next trains at one place: the stops a subway sign is set up for
-const ARRIVALS_TOOL = (cfg) => tool('subway_arrivals', `See the next subway trains arriving at ${cfg.subway_arrivals_place || 'the station this is set up for'}, live: which line, where it is headed, and in how many minutes. It covers only that one place. Use it when someone asks when the next train is, or whether to leave now.`,
-  { line: str('Show only this line, for example "7" or "G". Use "all" for every line that stops there.') });
-async function runArrivals(cfg, input) {
-  const line = String(input.line ?? '').toUpperCase().replace(/(TRAINS?|LINES?)$/, '').trim();
-  let data;
-  try { const res = await fetch(cfg.subway_arrivals_url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(20000) }); if (!res.ok) return `error: the arrivals service answered ${res.status}`; data = await res.json(); }
-  catch (e) { return `error: the arrivals service could not be reached (${e.name === 'TimeoutError' ? 'timed out' : e.message})`; }
-  if (!Array.isArray(data)) return 'error: the arrivals service returned something unreadable';
-  let trains = data.filter((x) => x && x.routeId && Number.isFinite(x.minutesUntil)).sort((a, b) => a.minutesUntil - b.minutesUntil);     // the first entry is the sign's settings, not a train
-  const lines = [...new Set(trains.map((x) => String(x.routeId)))];
-  if (line && line !== 'ALL') trains = trains.filter((x) => String(x.routeId).toUpperCase().replace(/X$/, '') === line.replace(/X$/, ''));
-  const where = cfg.subway_arrivals_place || 'the station';
-  if (!trains.length) return `No ${line && line !== 'ALL' ? `${line} ` : ''}trains listed at ${where} right now.${lines.length ? ` Lines that stop there: ${lines.join(', ')}.` : ''}`;
-  return `Next trains at ${where}, live:\n${trains.slice(0, 10).map((x) => `${x.routeId} to ${x.headsign || (/N$/.test(x.stopId) ? 'uptown' : 'downtown')}: ${x.minutesUntil <= 0 ? 'arriving now' : `${x.minutesUntil} min`}${x.arrivalTime ? ` (${x.arrivalTime})` : ''}`).join('\n')}`;
+// the next trains at any station. one unofficial public service gives both the list of
+// stations and the live arrivals at each; only a station id is ever sent to it
+const SUBWAY_API = 'https://api.subwaynow.app';
+const ARRIVALS_TOOL = tool('subway_arrivals', 'See the next subway trains arriving at a New York City subway station, live: which line, where it is headed, and in how many minutes. Use it when someone asks when the next train is, or whether to leave now. It needs a station.',
+  { station: str('The station\'s name as people say it, for example "Court Sq", "Times Square" or "Bedford Av". A cross street or neighbourhood alone is not a station.'),
+    line: str('Show only this line, for example "7" or "G". Use "all" for every line at the station. When several stations share a name, the line picks the right one.') });
+let stationList = { at: 0, stops: [] };
+async function subwayStations() {
+  if (Date.now() - stationList.at < 12 * 3600e3 && stationList.stops.length) return stationList.stops;
+  const res = await fetch(`${SUBWAY_API}/stops`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(20000) });
+  if (!res.ok) throw new Error(`the station list answered ${res.status}`);
+  const j = await res.json(), stops = (Array.isArray(j) ? j : j.stops ?? []).filter((x) => x && x.id && x.name);
+  if (stops.length) stationList = { at: Date.now(), stops };
+  return stops;
+}
+// station names as comparable words: "42nd Street / Times Square" and "Times Sq - 42 St" come out alike
+const stationWords = (name) => String(name ?? '').toLowerCase().replace(/['’.]/g, '').replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(Boolean)
+  .map((w) => w.replace(/^(\d+)(st|nd|rd|th)$/, '$1')).map((w) => ({ street: 'st', streets: 'st', sts: 'st', avenue: 'av', ave: 'av', avs: 'av', square: 'sq', boulevard: 'blvd', parkway: 'pkwy', heights: 'hts', center: 'ctr', centre: 'ctr', junction: 'jct', road: 'rd', place: 'pl', plaza: 'plz', saint: 'st', station: '', stop: '', subway: '', the: '' }[w] ?? w)).filter(Boolean);
+async function runArrivals(input) {
+  const want = stationWords(input.station), line = String(input.line ?? '').toUpperCase().replace(/(TRAINS?|LINES?)$/, '').trim().replace(/X$/, '');
+  const onlyLine = line && line !== 'ALL' ? line : '';
+  if (!want.length) return 'error: no station given. ask which station they mean.';
+  let stops;
+  try { stops = await subwayStations(); } catch (e) { return `error: the arrivals service could not be reached (${e.name === 'TimeoutError' ? 'timed out' : e.message})`; }
+  const byId = new Map(stops.map((x) => [x.id, x]));
+  const linesAt = (x) => [...new Set([...Object.keys(x.routes ?? {}), ...Object.keys(x.scheduled_routes ?? {})].map((r) => r.replace(/X$/, '')))];
+  // every word asked for must be in the station's name; the closest name (fewest extra words) wins
+  const scored = stops.map((x) => { const have = stationWords(`${x.name} ${x.secondary_name ?? ''}`), name = stationWords(x.name); return { x, ok: want.every((w) => have.includes(w)), extra: name.filter((w) => !want.includes(w)).length }; }).filter((c) => c.ok);
+  if (!scored.length) return `error: no subway station called "${String(input.station).slice(0, 60)}". ask for the station's name as it appears on the map, or which line it is on.`;
+  const best = Math.min(...scored.map((c) => c.extra));
+  let found = scored.filter((c) => c.extra === best).map((c) => c.x);
+  // a station complex is several stops that are transfers of each other: treat it as one place
+  const groups = [];
+  for (const x of found) { const g = groups.find((g) => g.some((y) => y.id === x.id || (y.transfers ?? []).includes(x.id))); if (g) g.push(x); else groups.push([x, ...(x.transfers ?? []).map((id) => byId.get(id)).filter((y) => y && !found.includes(y))]); }
+  let places = groups.map((g) => [...new Set(g)]);
+  if (onlyLine) { const withLine = places.filter((g) => g.some((x) => linesAt(x).includes(onlyLine))); if (withLine.length) places = withLine; }
+  const label = (g) => `${g[0].name.replace(/ - /g, '-')} (${[...new Set(g.flatMap(linesAt))].sort().join(', ')})`;
+  if (places.length > 3) return `Several stations match "${String(input.station).slice(0, 60)}": ${places.slice(0, 8).map(label).join('; ')}. Ask which line they mean, then call this again with that line.`;
+  const now = Date.now() / 1000, out = [];
+  for (const g of places) {
+    const rows = new Map();      // "line to destination" -> minutes
+    for (const x of g.filter((x) => !onlyLine || linesAt(x).includes(onlyLine)).slice(0, 6)) {
+      let d;
+      try { const res = await fetch(`${SUBWAY_API}/stops/${encodeURIComponent(x.id)}`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(15000) }); if (!res.ok) continue; d = await res.json(); } catch { continue; }
+      for (const [dir, trips] of Object.entries(d.upcoming_trips ?? {})) for (const t of trips ?? []) {
+        const route = String(t.route_id ?? '').replace(/X$/, ''), mins = Math.round(((t.estimated_current_stop_arrival_time ?? t.current_stop_arrival_time) - now) / 60);
+        if (!route || !Number.isFinite(mins) || mins < 0 || mins > 90 || (onlyLine && route !== onlyLine)) continue;
+        if (g.some((y) => y.id === t.destination_stop)) continue;      // a train that ends here is not one to catch
+        const key = `${route} to ${byId.get(t.destination_stop)?.name?.replace(/ - /g, '-') ?? (dir === 'north' ? 'northbound' : 'southbound')}`;
+        if (!rows.has(key)) rows.set(key, []);
+        rows.get(key).push({ mins, late: !!t.is_delayed });
+      }
+    }
+    const lines = [...rows.entries()].map(([k, v]) => [k, v.sort((a, b) => a.mins - b.mins).slice(0, 3)]).sort((a, b) => a[1][0].mins - b[1][0].mins).slice(0, 12)
+      .map(([k, v]) => `${k}: ${v.map((t) => (t.mins === 0 ? 'now' : `${t.mins} min`) + (t.late ? ' (delayed)' : '')).join(', ')}`);
+    out.push(`${label(g)}:\n${lines.length ? lines.join('\n') : `no ${onlyLine ? `${onlyLine} ` : ''}trains listed in the next 90 minutes`}`);
+  }
+  return `Next trains, live${places.length > 1 ? ` (${places.length} stations share that name; say which you mean, or give all)` : ''}:\n${out.join('\n\n')}`;
 }
 
 // photos people sent, as the model can take them: jpeg, at most 1568 pixels on the long side.
@@ -486,7 +528,7 @@ function systemPrompt(chat, chatCfg, cfg) {
     cfg.web_fetch_max_uses > 0 ? `Links: when someone shares a link and asks about it (what does this say, summarise this, is this any good), read the page with web_fetch before answering, and answer from what it says. You can only open addresses that appeared in the chat or in your search results. If the page can't be read, say so in a few words; don't guess at its contents from the address.` : '',
     cfg.memory && cfg.lists ? `The shared list: this chat has one running list that anyone here can add to, shown to you with each request. Add items with add_to_list when someone asks to put something on the list or says they need to get something, take them off with remove_from_list, and only empty it with clear_list when someone clearly asks. After changing it, confirm in a few words what you added or removed; don't read the whole list back unless asked. When someone asks what is on the list, send it as one message with one item per line and no blank lines between items; the usual limits on message length do not apply to the list itself.${cfg.groceries_url ? ` When someone asks for the list sorted or in order for the store, pass its items to sort_groceries and send the result as described below; that does not change the saved list.` : ''}` : '',
     cfg.restaurants_url ? `Restaurant grades: for a New York City restaurant's health inspection grade, use restaurant_grade and report the letter grade and when it was inspected. If several places match, say which one you mean or ask which they meant. It says nothing about how good the food is.` : '',
-    cfg.subway || cfg.subway_arrivals_url ? `The subway: ${cfg.subway ? 'for whether a line is running normally, delays, reroutes or planned work, use subway_status and give the gist of what affects the lines asked about, not every alert.' : ''}${cfg.subway_arrivals_url ? ` For when the next train comes at ${cfg.subway_arrivals_place || 'the one station you can see'}, use subway_arrivals: it covers only that place, so for any other station say you can only see arrivals there.` : ''} These are live, so never answer subway questions from memory.` : '',
+    cfg.subway || cfg.subway_arrivals ? `The subway: ${cfg.subway ? 'for whether a line is running normally, delays, reroutes or planned work, use subway_status and give the gist of what affects the lines asked about, not every alert.' : ''}${cfg.subway_arrivals ? ` For when the next train comes, use subway_arrivals with the station. There is no default station: if the person names none, use the station they have told this chat is theirs${cfg.memory ? ' (it will be in your notes)' : ''}, and if there is none, ask which station.${cfg.memory ? ' When someone says which station is theirs ("my station is...", "i live by..."), save it with remember, with their name, so you can use it next time.' : ''} Give the next train or two for the line and direction asked about, not the whole board.` : ''} These are live, so never answer subway questions from memory.` : '',
     `What you can and cannot do: your only abilities are to ${[
       'send text to this chat',
       cfg.images ? 'look at photos sent here' : '',
@@ -495,7 +537,7 @@ function systemPrompt(chat, chatCfg, cfg) {
       cfg.groceries_url ? `put a grocery list in walking order for the ${cfg.groceries_store}` : '',
       cfg.restaurants_url ? 'look up NYC restaurant health grades' : '',
       cfg.subway ? 'check subway service' : '',
-      cfg.subway_arrivals_url ? `see the next trains at ${cfg.subway_arrivals_place || 'one station'}` : '',
+      cfg.subway_arrivals ? 'see the next trains at a subway station' : '',
       cfg.memory ? 'keep notes about this thread' : '',
       cfg.memory && cfg.lists ? 'keep a shared list for this chat' : '',
       cfg.memory ? 'set reminders (one-off or repeating) that are delivered to this chat' : '',
@@ -540,7 +582,7 @@ async function compose(client, chat, chatCfg, cfg, messages, targets, { dry = fa
     ...(t && cfg.lists ? LIST_TOOLS : []),
     ...(cfg.restaurants_url ? [RESTAURANT_TOOL] : []),
     ...(cfg.subway ? [SUBWAY_TOOL] : []),
-    ...(cfg.subway_arrivals_url ? [ARRIVALS_TOOL(cfg)] : []),
+    ...(cfg.subway_arrivals ? [ARRIVALS_TOOL] : []),
   ];
   const asker = namer(chatCfg)(targets[targets.length - 1]);     // who a list item is recorded as added by
   let sortedList = false;      // a sorted grocery list was fetched: the reply may be as long as the list
@@ -576,7 +618,7 @@ async function compose(client, chat, chatCfg, cfg, messages, targets, { dry = fa
           : ['add_to_list', 'remove_from_list', 'clear_list'].includes(b.name) ? (t && cfg.lists ? runListTool(t, cfg, b.name, b.input ?? {}, asker) : 'error: lists are off')
           : b.name === 'restaurant_grade' ? (cfg.restaurants_url ? await runRestaurants(cfg, b.input ?? {}) : 'error: that tool is off')
           : b.name === 'subway_status' ? (cfg.subway ? await runSubway(b.input ?? {}) : 'error: that tool is off')
-          : b.name === 'subway_arrivals' ? (cfg.subway_arrivals_url ? await runArrivals(cfg, b.input ?? {}) : 'error: that tool is off')
+          : b.name === 'subway_arrivals' ? (cfg.subway_arrivals ? await runArrivals(b.input ?? {}) : 'error: that tool is off')
           : b.name === 'sort_groceries' ? (cfg.groceries_url ? await runGroceries(cfg, b.input ?? {}) : 'error: the grocery tool is off')
           : t ? runMemoryTool(t, cfg, b.name, b.input ?? {}) : 'error: tools are off';
       }
