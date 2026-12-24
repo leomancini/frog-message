@@ -3,7 +3,7 @@
   "web_search_max_uses": 5,
   "max_message_chars": 110,
   "max_messages": 4,
-  "triggers": ["frog", "froggy", "claude", "🐸"],
+  "triggers": ["frog", "froggy", "🐸"],
   "chats": {
     "group": {
       "owner": "Your Name",
