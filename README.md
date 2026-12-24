@@ -26,7 +26,7 @@ install: `ln -s "$PWD/frog-messenger" ~/.local/bin/frog-messenger`
 
 ## frog-messenger responder
 
-optional: answers chosen imessage chats through the claude api, but only when the frog is addressed. a message counts as addressed if it contains one of the trigger words (`frog`, `froggy`, `claude`, 🐸 by default) or is an inline reply to one of the frog's messages.
+optional: answers chosen imessage chats through the claude api, but only when the frog is addressed. a message counts as addressed if it contains one of the trigger words (`frog`, `froggy`, 🐸 by default) or is an inline reply to one of the frog's messages.
 
 ```
 frog-messenger responder start | stop        run it in the background (launchd) / stop it

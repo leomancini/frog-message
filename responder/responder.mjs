@@ -70,7 +70,7 @@ const DEFAULTS = {
   groceries_url: '',           // an endpoint that puts a grocery list in walking order for the store; empty = that tool is off
   groceries_store: "Trader Joe's in Long Island City",   // how the bot is told to describe what the order is for
   max_list_chars: 3000,        // a sorted grocery list may be this long, in place of max_reply_chars
-  triggers: ['frog', 'froggy', 'claude', FROG],
+  triggers: ['frog', 'froggy', FROG],
   mark_read: true,             // mark the conversation read at the moment the bot starts on a message (sends a read receipt where messages has those on)
   reactions: true,             // tapbacks, for chats that give the `title` messages shows for them
   edits: true,                 // the bot may edit its own messages from the last 15 minutes (same chats as tapbacks)
