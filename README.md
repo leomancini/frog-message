@@ -62,6 +62,12 @@ it also sees reactions other people put on messages: they appear in the transcri
 
 in the same chats (the ones with a `"title"`), the bot can edit one of its own messages for 15 minutes after sending it, which is as long as messages allows: ask it to change or reformat something it just sent and it rewrites that message in place instead of sending another. people see it marked as edited. it can never edit anyone else's message, delete, or unsend. `"edits": false` in the config turns this off.
 
+### a chat's own photo album
+
+one chat can be given a folder of its own photos (for example a google drive folder synced to this mac), and only the bot in that chat can search it and send from it. add `"album": { "name": "old family photos", "path": "/path/to/the/folder" }` to that chat's entry, then run `frog-messenger responder album <chat>` once. it copies each photo as a jpeg into `~/.config/frog-messenger/albums/<chat>/` and has the model describe and tag it (people named in the file's name, place, date, decade, 15 to 25 tags) into `index.json` there. each photo is sent to the claude api once for that; afterwards a search is a lookup in that file, with no request and nothing read from the folder. run the command again after adding photos: it only does the new ones (`--redo` does all of them again). `frog-messenger responder album <chat> <words>` shows what a search finds.
+
+people are named only from the file names: the model is told never to identify anyone from a face. it reads jpeg, png, heic, tiff, gif, webp and the first page of a pdf; other files are left out.
+
 ### memory and reminders
 
 each watched chat has its own folder, `~/.config/frog-messenger/threads/<chat>/`, so nothing noted in one thread is shown in another:

@@ -765,6 +765,7 @@ function systemPrompt(chat, chatCfg, cfg) {
   const owner = chatCfg.owner || 'Leo';
   const canReact = cfg.reactions && !!chatCfg.title && fs.existsSync(IMESSAGE_AX);
   const canPhoto = !!cfg.send_photos && !!cfg.own_account;      // a photo carries no frog in front of it, so only from the frog's own account
+  const canAlbum = !!chatCfg.album && !!cfg.own_account && albumIndex(chat).photos.length > 0;   // this chat's own photo album, once it has been indexed
   return [
     cfg.own_account
       ? `You are "the frog": Claude, an AI model made by Anthropic, taking part in an iMessage chat. ${owner} set you up and added you; you have your own account in the chat, separate from ${owner}'s.`
@@ -782,6 +783,7 @@ function systemPrompt(chat, chatCfg, cfg) {
     cfg.images ? `Photos: when people send photos, the most recent ones are attached below the transcript, each labelled with the number of the message it came with. Look at them when a question is about a photo ("what is this", a photo of a list, a menu, a sign). You only see still images, and only the latest few: if someone refers to a photo you were not shown, say you can't see that one. Don't describe a photo unless asked.` : '',
     cfg.web_fetch_max_uses > 0 ? `Links: when someone shares a link and asks about it (what does this say, summarise this, is this any good), read the page with web_fetch before answering, and answer from what it says. You can only open addresses that appeared in the chat or in your search results. If the page can't be read, say so in a few words; don't guess at its contents from the address.` : '',
     cfg.memory && cfg.lists ? `The shared list: this chat has one running list that anyone here can add to, shown to you with each request. Add items with add_to_list when someone asks to put something on the list or says they need to get something, take them off with remove_from_list, and only empty it with clear_list when someone clearly asks. After changing it, confirm in a few words what you added or removed; don't read the whole list back unless asked. When someone asks what is on the list, send it as one message with one item per line and no blank lines between items; the usual limits on message length do not apply to the list itself.${cfg.groceries_url ? ` When someone asks for the list sorted or in order for the store, pass its items to sort_groceries and send the result as described below; that does not change the saved list.` : ''}` : '',
+    canAlbum ? `The album: this chat has its own photo album, "${chatCfg.album.name}" (${albumIndex(chat).photos.length} photos that belong to the people here). When someone asks for a photo from it, an old photo of someone in the family, or what photos there are of a person, place, year or occasion, search it with search_album and send the best match with send_album_photo, then say in a few words what it is. Search by the name the family uses ("grandma", "mom", "sam"), a place, a year, or a thing in the picture, and search again with other words if the first try misses. The captions are the only word on who is in a photo: never guess who an unnamed person is. For photos of anything else, from the internet, use find_photos.` : '',
     canPhoto ? `Sending photos: you can send a photo. When someone asks for a photo or picture of something, search with find_photos, look at what comes back, and send the best one with send_photo. It arrives as its own message just before your text, so your text can be a short caption or nothing more than a word or two. Only send a photo when someone asks for one or it plainly answers what they asked ("what does a quokka look like"); never decorate ordinary replies with photos. Read a short follow-up in the light of what was just asked: right after a photo request, a bare \"also X\", \"and a Y\" or \"now Z\" is a request for another photo, of that, even when X is a place you have another tool for. If none of the results really shows the thing, search once more with other words, and if that fails say you couldn't find a good one. Never send a photo of a private person, or anything gory, sexual or cruel, whoever asks. These are photos found online, not ones you took or made: you cannot generate images.` : '',
     cfg.history ? `Older messages: the transcript only goes back so far. When someone asks about something said earlier that is not in it, look with search_chat before saying you don't know; if the first words find nothing, try others. When someone asks what they missed, or for a recap, use catch_up when their last message is further back than the transcript, and give the gist in a few short messages: what was decided, what was asked of them, anything still open. Leave out the back-and-forth. When someone asks you to catch another person up, call catch_up with that person's name and write the recap to them by name; it covers everything since their last message, or the whole thread if they have never written. Both tools read this chat only.` : '',
     cfg.weather ? `Weather: use the weather tool for any weather question, not a web search. There is no default place: if the person names none, use where they have told this chat they live or are${cfg.memory ? ' (it will be in your notes)' : ''}, and if you don't know, ask where.${cfg.memory ? ' When someone says where they live, save it with remember so you can use it next time.' : ''} Answer what was asked (will it rain tonight, how cold tomorrow) in a sentence, with the number that matters; don't recite the forecast.` : '',
@@ -797,6 +799,7 @@ function systemPrompt(chat, chatCfg, cfg) {
       cfg.groceries_url ? `put a grocery list in walking order for the ${cfg.groceries_store}` : '',
       cfg.restaurants_url ? 'look up NYC restaurant health grades' : '',
       canPhoto ? 'find and send photos' : '',
+      canAlbum ? 'search and send photos from this chat\'s own album' : '',
       cfg.history ? 'search this chat\'s older messages' : '',
       cfg.weather ? 'get the weather for a place' : '',
       cfg.subway ? 'check subway service' : '',
@@ -837,6 +840,7 @@ async function compose(client, chat, chatCfg, cfg, messages, targets, { dry = fa
   const t = cfg.memory ? thread(chat, dry) : null;
   const canReact = cfg.reactions && !!chatCfg.title && fs.existsSync(IMESSAGE_AX);
   const canPhoto = !!cfg.send_photos && !!cfg.own_account;      // a photo carries no frog in front of it, so only from the frog's own account
+  const canAlbum = !!chatCfg.album && !!cfg.own_account && albumIndex(chat).photos.length > 0;   // this chat's own photo album, once it has been indexed
   const tools = [
     ...(cfg.web_search_max_uses > 0 ? [{ type: 'web_search_20260318', name: 'web_search', max_uses: cfg.web_search_max_uses }] : []),
     // a page is only fetched if its address was in the chat or in a search result, never from what one of the tools below returned
@@ -850,6 +854,7 @@ async function compose(client, chat, chatCfg, cfg, messages, targets, { dry = fa
     ...(cfg.restaurants_url ? [RESTAURANT_TOOL] : []),
     ...(cfg.history ? HISTORY_TOOLS : []),
     ...(canPhoto ? PHOTO_TOOLS : []),
+    ...(canAlbum ? ALBUM_TOOLS(chatCfg.album) : []),
     ...(cfg.weather ? [WEATHER_TOOL] : []),
     ...(cfg.subway ? [SUBWAY_TOOL] : []),
     ...(cfg.bus || cfg.bus_alerts_url ? [BUS_TOOL] : []),
@@ -861,6 +866,7 @@ async function compose(client, chat, chatCfg, cfg, messages, targets, { dry = fa
   let sortedList = false;      // a sorted grocery list was fetched: the reply may be as long as the list
   const who = membersLine(chat, chatCfg);
   const photos = imageBlocks(messages, targets, cfg, name);
+  const foundAlbum = new Map();                                    // what search_album last listed
   const foundPhotos = new Map(), sentPhotos = new Set();          // what find_photos last showed, and what has gone out this reply
   const opening = `${t ? threadContext(t, cfg) + '\n\n' : ''}${who ? who + '\n\n' : ''}${transcript(messages, targets, chatCfg, name)}`;
   const convo = [{ role: 'user', content: photos.length ? [{ type: 'text', text: opening }, ...photos] : opening }];
@@ -897,6 +903,8 @@ async function compose(client, chat, chatCfg, cfg, messages, targets, { dry = fa
           : b.name === 'sky_colors' ? (cfg.sky_url ? await runSky(cfg) : 'error: that tool is off')
           : b.name === 'weather' ? (cfg.weather ? await runWeather(b.input ?? {}) : 'error: that tool is off')
           : b.name === 'find_photos' ? (canPhoto ? await runFindPhotos(b.input ?? {}, foundPhotos) : 'error: that tool is off')
+          : b.name === 'search_album' ? (canAlbum ? runSearchAlbum(chat, chatCfg, b.input ?? {}, foundAlbum) : 'error: that tool is off')
+          : b.name === 'send_album_photo' ? (canAlbum ? runSendAlbumPhoto(chat, cfg, b.input ?? {}, foundAlbum, sentPhotos, dry) : 'error: that tool is off')
           : b.name === 'send_photo' ? (canPhoto ? await runSendPhoto(chat, cfg, b.input ?? {}, foundPhotos, sentPhotos, dry) : 'error: that tool is off')
           : b.name === 'search_chat' ? (cfg.history ? runSearchChat(chat, b.input ?? {}, name) : 'error: that tool is off')
           : b.name === 'catch_up' ? (cfg.history ? runCatchUp(chat, targets, name, chatCfg, b.input ?? {}) : 'error: that tool is off')
@@ -1044,6 +1052,135 @@ const describe = (e) => /Could not resolve authentication method/.test(e.message
   : e instanceof Anthropic.RateLimitError ? 'the claude api is rate limiting; skipped.'
   : e instanceof Anthropic.APIError ? `claude api error ${e.status ?? ''}: ${e.message}` : `error: ${e.message}`;
 
+// ---------------------------------------------------------------------------
+// a chat's own photo album: a folder of photos (for example one synced from google drive) that only that
+// chat's frog can search and send from. `frog-messenger responder album <chat>` reads the folder once: each
+// photo is copied as a jpeg into ~/.config/frog-messenger/albums/<chat>/ and described and tagged by the model,
+// into index.json there. after that nothing is read from the folder, and a search is a lookup in that file.
+//   chats.<chat>.album: { "name": "old family photos", "path": "/path/to/the/folder" }
+// ---------------------------------------------------------------------------
+const albumDir = (chat) => path.join(DIR, 'albums', chat.replace(/[^\p{L}\p{N}._-]+/gu, '_'));
+const albumIndex = (chat) => readJSON(path.join(albumDir(chat), 'index.json'), { photos: [] });
+const ALBUM_STOP = new Set(['the', 'a', 'an', 'of', 'and', 'with', 'in', 'at', 'on', 'for', 'to', 'from', 'photo', 'picture', 'pic', 'image', 'old', 'family', 'me', 'my', 'show', 'send', 'find', 'any', 'some', 'one']);
+const albumWords = (s) => (String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').match(/[a-z0-9]+/g) ?? []).map((w) => (w.length > 3 ? w.replace(/(es|s)$/, '') : w));
+function albumSearch(chat, query) {
+  const photos = albumIndex(chat).photos;
+  const q = [...new Set(albumWords(query).filter((w) => !ALBUM_STOP.has(w)))];
+  if (!q.length) return [...photos].sort(() => Math.random() - 0.5).slice(0, 8);       // nothing to match on: a few at random
+  const scored = photos.map((p) => {
+    const fields = [[albumWords(p.title), 4], [albumWords((p.people || []).join(' ')), 4], [albumWords(`${p.place} ${p.date} ${p.era}`), 3], [albumWords((p.tags || []).join(' ')), 3], [albumWords(p.description), 1]];
+    let hit = 0, score = 0;
+    for (const w of q) { const best = Math.max(0, ...fields.map(([ws, n]) => (ws.includes(w) ? n : 0))); if (best) { hit++; score += best; } }
+    return { p, hit, score };
+  }).filter((x) => x.hit);
+  return scored.sort((a, b) => b.hit - a.hit || b.score - a.score || a.p.title.localeCompare(b.p.title)).slice(0, 8).map((x) => x.p);
+}
+const albumLine = (p) => `"${p.title}"${p.date ? `, ${p.date}` : p.era ? `, around the ${p.era}` : ''}${p.place ? `, ${p.place}` : ''}: ${p.description}`;
+// not strict: a request may carry at most 20 strict tools
+const ALBUM_TOOLS = (album) => [
+  Object.assign(tool('search_album', `Search this chat's own photo album, "${album.name}": the family's own photos, each with a caption, the people named in it, and tags for what is in the picture. Use it when someone asks for a photo from the album, an old photo of someone here, or what photos there are of a person, place, year or thing. You are shown the best matches and can send them with send_album_photo.`,
+    { query: str('One to three plain words: a person\'s name as the family says it ("grandma", "sam"), a place, a year or decade ("1995", "1980s"), an occasion or a thing in the picture ("christmas", "beach", "stroller"). Use "any" for a few photos at random.') }), { strict: false }),
+  Object.assign(tool('send_album_photo', 'Send one of the photos that search_album just listed to this chat. It arrives as its own message, before your text reply.',
+    { number: str('The number of the photo, as search_album labelled it, for example "2".') }), { strict: false }),
+];
+function runSearchAlbum(chat, chatCfg, input, found) {
+  const query = String(input.query ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  const total = albumIndex(chat).photos.length;
+  if (!total) return 'error: the album has not been indexed yet';
+  const hits = albumSearch(chat, query);
+  found.clear();
+  if (!hits.length) return `no photos in the album match "${query}" (it has ${total}). try a person's name, a place, a year, or one thing in the picture.`;
+  const blocks = [];
+  for (const p of hits) {
+    const n = found.size + 1;
+    found.set(String(n), { id: p.id, title: p.title });
+    blocks.push({ type: 'text', text: `Photo ${n}: ${albumLine(p)}` });
+    if (n <= 4) { try { blocks.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: fs.readFileSync(path.join(albumDir(chat), 'thumb', `${p.id}.jpg`)).toString('base64') } }); } catch {} }
+  }
+  const text = `${found.size} photo${found.size > 1 ? 's' : ''} from "${chatCfg.album.name}" for "${query}", best match first (the first four are shown). Send the one that fits with send_album_photo. The captions say who is in a photo: don't guess at anyone a caption doesn't name.`;
+  return { text: `${text} [${[...found.values()].map((f) => f.title).join(' | ')}]`, content: [{ type: 'text', text }, ...blocks] };
+}
+function runSendAlbumPhoto(chat, cfg, input, found, sent, dry) {
+  const pick = found.get(String(input.number ?? '').replace(/\D/g, ''));
+  if (!pick) return found.size ? `error: no photo with that number. the photos are numbered 1 to ${found.size}.` : 'error: search with search_album first, then send one of the photos it lists';
+  const src = path.join(albumDir(chat), 'img', `${pick.id}.jpg`), key = `album:${pick.id}`;
+  if (sent.has(key)) return 'error: that photo was already sent';
+  if (sent.size >= cfg.max_photos) return `error: at most ${cfg.max_photos} photo${cfg.max_photos > 1 ? 's' : ''} per reply, and that many have been sent`;
+  if (!fs.existsSync(src)) return 'error: that photo is missing from the album copy. try another one.';
+  if (dry) { sent.add(key); return `(dry run) would send album photo "${pick.title}"`; }
+  fs.mkdirSync(PHOTO_DIR, { recursive: true });
+  for (const f of fs.readdirSync(PHOTO_DIR)) {
+    const full = path.join(PHOTO_DIR, f);
+    try { if (/^photo-\d+\.jpg$/.test(f) && Date.now() - fs.statSync(full).mtimeMs > 3600e3) fs.rmSync(full); } catch {}
+  }
+  const file = path.join(PHOTO_DIR, `photo-${Date.now()}.jpg`);
+  fs.copyFileSync(src, file);
+  execFileSync(FROG_MESSENGER, [chat, '--file', file], { encoding: 'utf8', timeout: 60000 });
+  sent.add(key);
+  return `sent the album photo "${pick.title}" to the chat. it is there now, above your reply: say in a few words what it is, don't describe it at length.`;
+}
+// the one-off pass over the folder. photos already in the index (same file, size and date) are kept as they are
+const ALBUM_EXT = /\.(jpe?g|png|heic|heif|tiff?|gif|webp|bmp|pdf)$/i;
+async function indexAlbum(client, chat, cfg, { redo = false } = {}) {
+  const album = cfg.chats[chat]?.album;
+  if (!album?.path) { console.error(`no album for "${chat}" in ${CONFIG}: give the chat "album": { "name": "...", "path": "/folder" }`); process.exit(1); }
+  const dir = albumDir(chat), root = album.path;
+  for (const d of ['img', 'thumb']) fs.mkdirSync(path.join(dir, d), { recursive: true, mode: 0o700 });
+  const walk = (d) => fs.readdirSync(d).flatMap((n) => { if (n.startsWith('.')) return []; const f = path.join(d, n); let st; try { st = fs.statSync(f); } catch { return []; } return st.isDirectory() ? walk(f) : [f]; });   // statSync: a linked folder counts too
+  const all = walk(root).sort((a, b) => a.localeCompare(b, 'en', { numeric: true })), files = all.filter((f) => ALBUM_EXT.test(f));
+  const skipped = all.filter((f) => !ALBUM_EXT.test(f));
+  const old = redo ? [] : albumIndex(chat).photos, photos = [];
+  let next = Math.max(0, ...old.map((p) => Number(String(p.id).slice(1)) || 0)) + 1;
+  const todo = [];
+  for (const f of files) {
+    const rel = path.relative(root, f), st = fs.statSync(f);
+    const had = old.find((p) => p.file === rel && p.size === st.size && p.mtime === Math.round(st.mtimeMs));
+    if (had && fs.existsSync(path.join(dir, 'img', `${had.id}.jpg`))) { photos.push(had); continue; }
+    const parts = rel.split(path.sep), base = parts.pop().replace(/\.[^.]+$/, '');
+    todo.push({ id: `a${next++}`, file: rel, src: f, size: st.size, mtime: Math.round(st.mtimeMs), title: [...parts, base].join(' / ') });
+  }
+  const save = () => { const f = path.join(dir, 'index.json'); fs.writeFileSync(f + '.tmp', JSON.stringify({ name: album.name, path: root, indexed: new Date().toISOString(), photos: [...photos].sort((a, b) => a.file.localeCompare(b.file, 'en', { numeric: true })) }, null, 2), { mode: 0o600 }); fs.renameSync(f + '.tmp', f); };
+  console.log(`${files.length} photos in ${root}: ${photos.length} already indexed, ${todo.length} to do${skipped.length ? `, ${skipped.length} other files left out` : ''}`);
+  const DESCRIBE = { type: 'object', additionalProperties: false, required: ['description', 'people', 'place', 'date', 'era', 'tags'], properties: {
+    description: { type: 'string', description: 'One or two plain sentences on what is in the picture: who (by the names in the caption only), doing what, where, and anything distinctive. At most 240 characters.' },
+    people: { type: 'array', items: { type: 'string' }, description: 'The people named in the caption, each as the caption names them ("Sam", "Grandma", "Uncle Joe", "Mom\'s Grandma"). Empty if the caption names nobody. Never a name the caption does not give.' },
+    place: { type: 'string', description: 'The place, if the caption gives one or it is unmistakable in the picture (a sign, a landmark). Otherwise an empty string.' },
+    date: { type: 'string', description: 'The date if the caption gives one or one is printed on the photo, written like "May 1992", "December 17, 1998" or "2006". Otherwise an empty string.' },
+    era: { type: 'string', description: 'Your best guess at the decade from the look of the print, clothes and surroundings, like "1960s" or "1990s". Use the date when there is one.' },
+    tags: { type: 'array', items: { type: 'string' }, description: '15 to 25 lowercase search tags, one or two words each: setting (beach, kitchen, living room, backyard), indoor or outdoor, season, occasion (christmas, birthday, graduation, vacation), activity, notable objects, clothing, animals, vehicles, colours that stand out, how many people (one person, two people, group), ages (baby, toddler, child, teenager, adult, elderly), the kind of photo (portrait, snapshot, school portrait, black and white, scan of several prints), mood. Tags for what someone would type to find this photo again.' } } };
+  const failed = [];
+  const one = async (t) => {
+    const img = path.join(dir, 'img', `${t.id}.jpg`), thumb = path.join(dir, 'thumb', `${t.id}.jpg`);
+    execFileSync('/usr/bin/sips', ['-s', 'format', 'jpeg', '-s', 'formatOptions', '88', '-Z', '2048', t.src, '--out', img], { stdio: 'ignore', timeout: 120000 });
+    execFileSync('/usr/bin/sips', ['-s', 'format', 'jpeg', '-s', 'formatOptions', '80', '-Z', '1024', img, '--out', thumb], { stdio: 'ignore', timeout: 60000 });
+    const res = await client.messages.create({ model: cfg.model, max_tokens: 4000, output_config: { format: { type: 'json_schema', schema: DESCRIBE } },
+      system: `You are cataloguing a family's own photo album, "${album.name}", so they can search it later. Each photo comes with the caption the family gave its file. The caption is the only source for who is in the picture: never identify anyone from their face, and never add a name the caption does not give. Describe and tag what is actually visible.`,
+      messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: fs.readFileSync(thumb).toString('base64') } }, { type: 'text', text: `Caption (from the file's name and folder): "${t.title}"` }] }] });
+    if (res.stop_reason !== 'end_turn') throw new Error(`stopped early (${res.stop_reason})`);
+    const d = JSON.parse(res.content.filter((b) => b.type === 'text').pop()?.text ?? 'null');
+    if (!d || typeof d.description !== 'string') throw new Error('no description came back');
+    const list = (x, n, len) => (Array.isArray(x) ? x : []).map((v) => String(v).replace(/\s+/g, ' ').trim().slice(0, len)).filter(Boolean).slice(0, n);
+    const line = (x, len) => String(x ?? '').replace(/\s+/g, ' ').trim().slice(0, len);
+    return { id: t.id, file: t.file, title: t.title, size: t.size, mtime: t.mtime, description: line(d.description, 300), people: list(d.people, 12, 40), place: line(d.place, 80), date: line(d.date, 40), era: line(d.era, 20), tags: [...new Set(list(d.tags, 30, 30).map((x) => x.toLowerCase()))] };
+  };
+  let done = 0;
+  const queue = [...todo];
+  await Promise.all(Array.from({ length: 4 }, async () => {
+    for (let t; (t = queue.shift());) {
+      for (let attempt = 1; ; attempt++) {
+        try { const p = await one(t); photos.push(p); console.log(`[${++done}/${todo.length}] ${p.title}: ${p.tags.slice(0, 8).join(', ')}`); break; }
+        catch (e) { if (attempt >= 2) { failed.push(`${t.file}: ${String(e.message).split('\n')[0]}`); console.log(`[${++done}/${todo.length}] FAILED ${t.file}: ${String(e.message).split('\n')[0]}`); break; } }
+      }
+      if (done % 8 === 0) save();
+    }
+  }));
+  // copies of photos that are no longer in the folder go too
+  const keep = new Set(photos.map((p) => `${p.id}.jpg`));
+  for (const d of ['img', 'thumb']) for (const f of fs.readdirSync(path.join(dir, d))) if (!keep.has(f)) fs.rmSync(path.join(dir, d, f), { force: true });
+  save();
+  console.log(`\nindexed ${photos.length} photos into ${path.join(dir, 'index.json')}${failed.length ? `\n${failed.length} failed:\n${failed.join('\n')}` : ''}${skipped.length ? `\nleft out (not a photo format it reads): ${skipped.map((f) => path.relative(root, f)).join(', ')}` : ''}`);
+}
+
 const [cmd, ...rest] = process.argv.slice(2);
 if (cmd === 'off') { fs.mkdirSync(DIR, { recursive: true }); fs.writeFileSync(OFF, ''); console.log('replies are off'); }
 else if (cmd === 'on') { fs.rmSync(OFF, { force: true }); console.log('replies are on'); }
@@ -1065,6 +1202,13 @@ else if (cmd === 'notes') {
     for (const x of [...t.reminders].sort((a, b) => a.due - b.due)) console.log(`  ${x.id}  ${when(x.due)}${x.repeat ? ` (${x.repeat})` : ''}  for ${x.for || 'the chat'}: ${x.text}`);
     for (const x of t.list) console.log(`  list  ${x.text}${x.by ? `  (${x.by})` : ''}`);
   }
+}
+else if (cmd === 'album' && rest[0]) {
+  // album <chat>: index the chat's photo folder (only what is new). album <chat> --redo: all of it again.
+  // album <chat> <words>: what a search for those words finds
+  const cfg = config(), chat = rest[0], words = rest.slice(1).filter((w) => w !== '--redo').join(' ');
+  if (words) { const hits = albumSearch(chat, words); console.log(hits.length ? hits.map((p) => `${p.id}  ${albumLine(p)}\n      ${p.tags.join(', ')}`).join('\n') : 'nothing matches'); }
+  else { try { await indexAlbum(makeClient(), chat, cfg, { redo: rest.includes('--redo') }); } catch (e) { console.error(`frog-messenger responder: ${describe(e)}`); process.exit(1); } }
 }
 else if (cmd === 'try' && rest.length >= 2) {
   const cfg = config(), chat = rest[0], chatCfg = cfg.chats[chat];

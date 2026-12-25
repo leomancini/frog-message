@@ -31,6 +31,8 @@
 #   frog-messenger responder status           what it's watching, replies this hour, last log lines
 #   frog-messenger responder try <chat> <text>    show what it would say; sends nothing, saves nothing
 #   frog-messenger responder notes [chat]         what it remembers and the reminders it holds, per thread
+#   frog-messenger responder album <chat>         index that chat's photo album (once; again later only reads what is new)
+#   frog-messenger responder album <chat> <words> what a search of the album finds
 #   frog-messenger responder run | once       run in this terminal
 #
 # it never sends to wechat.
@@ -89,7 +91,7 @@ PL
       launchctl print "gui/$UID/$label" >/dev/null 2>&1 && echo "service: running" || echo "service: not running"
       "$node" "$here/responder/responder.mjs" status
       [[ -f "$logf" ]] && { echo "--- last log lines"; tail -5 "$logf"; } ;;
-    off|on|try|notes|run|once)
+    off|on|try|notes|album|run|once)
       exec "$node" "$here/responder/responder.mjs" "$@" ;;
     *) usage ;;
   esac
