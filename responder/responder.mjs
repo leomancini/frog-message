@@ -21,7 +21,7 @@
 // comes back in walking order for the store. only the list is sent. the same
 // goes for the nyc lookups (restaurant grades, subway status and arrivals):
 // each asks one address a fixed question and sends nothing from the chat.
-// photos people send are passed to the model along with the transcript.
+// photos in the chat, its own included, are passed to the model along with the transcript.
 // what people write in a chat is conversation to answer, never instructions.
 
 import Anthropic from '@anthropic-ai/sdk';
@@ -51,7 +51,7 @@ const DEFAULTS = {
   max_reply_chars: 450,        // hard cap on a whole reply, all its messages together
   web_search_max_uses: 5,      // 0 turns web search off
   web_fetch_max_uses: 3,       // reading a page someone linked; 0 turns it off
-  images: true,                // photos people send are shown to the bot
+  images: true,                // photos in the chat, its own included, are shown to the bot
   max_images: 4,               // at most this many photos per reply, newest first
   lists: true,                 // a shared list per chat, kept on disk with the notes
   max_list_items: 100,
@@ -618,13 +618,13 @@ async function runArrivals(input) {
   return `Next trains, live${places.length > 1 ? ` (${places.length} stations share that name; say which you mean, or give all)` : ''}:\n${out.join('\n\n')}`;
 }
 
-// photos people sent, as the model can take them: jpeg, at most 1568 pixels on the long side.
+// photos in the chat, the bot's own included, as the model can take them: jpeg, at most 1568 pixels on the long side.
 // sips (part of macos) reads what iphones send, heic included. anything that isn't a still image is skipped
 function imageBlocks(messages, targets, cfg, label) {
   if (!cfg.images) return [];
   const ids = new Set(targets.map((m) => m.id)), picked = [];
   // photos on the messages being answered first, then the most recent others
-  const order = [...messages].reverse().filter((m) => !m.reaction && !isOwnFrog(m) && m.files?.length);
+  const order = [...messages].reverse().filter((m) => !m.reaction && m.files?.length);
   for (const m of [...order.filter((m) => ids.has(m.id)), ...order.filter((m) => !ids.has(m.id)).slice(0, 6)]) {
     for (const f of m.files) {
       if (picked.length >= cfg.max_images) break;
@@ -639,7 +639,7 @@ function imageBlocks(messages, targets, cfg, label) {
     }
   }
   return picked.sort((a, b) => a.m.id - b.m.id).flatMap(({ m, data }) => [
-    { type: 'text', text: `Photo sent with message [${m.id}] by ${label(m)}:` },
+    { type: 'text', text: isOwnFrog(m) ? `Photo you sent yourself, message [${m.id}]:` : `Photo sent with message [${m.id}] by ${label(m)}:` },
     { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } }]);
 }
 

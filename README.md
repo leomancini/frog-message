@@ -84,7 +84,7 @@ both are plain json you can read or edit by hand. set `"memory": false` in the c
 
 ### photos and links
 
-photos people send are shown to the bot (`"images": false` turns that off): the ones on the message it is answering, then the most recent others, up to `max_images`. each is converted to a jpeg with `sips` first, so heic from an iphone works. it sees still images only.
+photos in the chat, the ones the bot sent itself included, are shown to the bot (`"images": false` turns that off): the ones on the message it is answering, then the most recent others, up to `max_images`. each is converted to a jpeg with `sips` first, so heic from an iphone works. it sees still images only.
 
 when someone shares a link and asks about it, the bot can read the page (anthropic's web fetch tool, which like web search runs on their servers). it can only open addresses that appeared in the chat or in its search results. `"web_fetch_max_uses": 0` turns it off.
 
