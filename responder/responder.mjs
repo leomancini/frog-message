@@ -501,7 +501,7 @@ async function runSendPhoto(chat, cfg, input, found, sent, dry) {
   fs.mkdirSync(PHOTO_DIR, { recursive: true });
   for (const f of fs.readdirSync(PHOTO_DIR)) {          // messages keeps its own copy of what it sends: clear out older ones
     const full = path.join(PHOTO_DIR, f);
-    try { if (/^photo-\d+\.jpg$/.test(f) && Date.now() - fs.statSync(full).mtimeMs > 3600e3) fs.rmSync(full); } catch {}
+    try { if (/^photo-\d+\.[a-z]+$/.test(f) && Date.now() - fs.statSync(full).mtimeMs > 3600e3) fs.rmSync(full); } catch {}
   }
   const file = path.join(PHOTO_DIR, `photo-${Date.now()}.jpg`);
   try { toJpeg(await fetchImage(pick.url, 25e6), file, 2048); }
@@ -1055,12 +1055,22 @@ const describe = (e) => /Could not resolve authentication method/.test(e.message
 // ---------------------------------------------------------------------------
 // a chat's own photo album: a folder of photos (for example one synced from google drive) that only that
 // chat's frog can search and send from. `frog-messenger responder album <chat>` reads the folder once: each
-// photo is copied as a jpeg into ~/.config/frog-messenger/albums/<chat>/ and described and tagged by the model,
-// into index.json there. after that nothing is read from the folder, and a search is a lookup in that file.
-//   chats.<chat>.album: { "name": "old family photos", "path": "/path/to/the/folder" }
+// photo is described and tagged by the model into ~/.config/frog-messenger/albums/<chat>/index.json. only that
+// index is kept on this mac: a search is a lookup in it, and the photos themselves are read from the folder
+// when one is shown to the model or sent.
+//   chats.<chat>.album: { "name": "old family photos", "path": "/path/to/the/folder" }   (path may be a list of folders)
 // ---------------------------------------------------------------------------
 const albumDir = (chat) => path.join(DIR, 'albums', chat.replace(/[^\p{L}\p{N}._-]+/gu, '_'));
-const albumIndex = (chat) => readJSON(path.join(albumDir(chat), 'index.json'), { photos: [] });
+const albumRead = (chat) => readJSON(path.join(albumDir(chat), 'index.json'), { photos: [] });
+const albumIndex = (chat) => { const j = albumRead(chat); return { ...j, photos: (j.photos || []).filter((p) => !p.skip) }; };   // skip: looked at once and found unusable (blurred, blank)
+const albumRoots = (album) => [album?.path ?? []].flat().filter(Boolean);
+const albumFile = (album, p) => path.join(albumRoots(album)[p.root || 0] ?? '', p.file);        // where the original is
+// a jpeg of the original no bigger than size, as base64. sips reads everything an album may hold, pdf included
+function albumJpeg(src, size, quality = 80) {
+  const tmp = path.join(os.tmpdir(), `frog-album-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.jpg`);
+  try { execFileSync('/usr/bin/sips', ['-s', 'format', 'jpeg', '-s', 'formatOptions', String(quality), '-Z', String(size), src, '--out', tmp], { stdio: 'ignore', timeout: 120000 }); return fs.readFileSync(tmp); }
+  finally { fs.rmSync(tmp, { force: true }); }
+}
 const ALBUM_STOP = new Set(['the', 'a', 'an', 'of', 'and', 'with', 'in', 'at', 'on', 'for', 'to', 'from', 'photo', 'picture', 'pic', 'image', 'old', 'family', 'me', 'my', 'show', 'send', 'find', 'any', 'some', 'one']);
 const albumWords = (s) => (String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').match(/[a-z0-9]+/g) ?? []).map((w) => (w.length > 3 ? w.replace(/(es|s)$/, '') : w));
 function albumSearch(chat, query) {
@@ -1093,9 +1103,9 @@ function runSearchAlbum(chat, chatCfg, input, found) {
   const blocks = [];
   for (const p of hits) {
     const n = found.size + 1;
-    found.set(String(n), { id: p.id, title: p.title });
+    found.set(String(n), { id: p.id, title: p.title, src: albumFile(chatCfg.album, p) });
     blocks.push({ type: 'text', text: `Photo ${n}: ${albumLine(p)}` });
-    if (n <= 4) { try { blocks.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: fs.readFileSync(path.join(albumDir(chat), 'thumb', `${p.id}.jpg`)).toString('base64') } }); } catch {} }
+    if (n <= 4) { try { blocks.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: albumJpeg(albumFile(chatCfg.album, p), 1024).toString('base64') } }); } catch { blocks.push({ type: 'text', text: '(this one could not be read from the folder just now)' }); } }
   }
   const text = `${found.size} photo${found.size > 1 ? 's' : ''} from "${chatCfg.album.name}" for "${query}", best match first (the first four are shown). Send the one that fits with send_album_photo. The captions say who is in a photo: don't guess at anyone a caption doesn't name.`;
   return { text: `${text} [${[...found.values()].map((f) => f.title).join(' | ')}]`, content: [{ type: 'text', text }, ...blocks] };
@@ -1103,18 +1113,21 @@ function runSearchAlbum(chat, chatCfg, input, found) {
 function runSendAlbumPhoto(chat, cfg, input, found, sent, dry) {
   const pick = found.get(String(input.number ?? '').replace(/\D/g, ''));
   if (!pick) return found.size ? `error: no photo with that number. the photos are numbered 1 to ${found.size}.` : 'error: search with search_album first, then send one of the photos it lists';
-  const src = path.join(albumDir(chat), 'img', `${pick.id}.jpg`), key = `album:${pick.id}`;
+  const src = pick.src, key = `album:${pick.id}`;
   if (sent.has(key)) return 'error: that photo was already sent';
   if (sent.size >= cfg.max_photos) return `error: at most ${cfg.max_photos} photo${cfg.max_photos > 1 ? 's' : ''} per reply, and that many have been sent`;
-  if (!fs.existsSync(src)) return 'error: that photo is missing from the album copy. try another one.';
+  if (!fs.existsSync(src)) return 'error: that photo is not in the album\'s folder any more (or the folder cannot be reached). try another one.';
   if (dry) { sent.add(key); return `(dry run) would send album photo "${pick.title}"`; }
   fs.mkdirSync(PHOTO_DIR, { recursive: true });
   for (const f of fs.readdirSync(PHOTO_DIR)) {
     const full = path.join(PHOTO_DIR, f);
-    try { if (/^photo-\d+\.jpg$/.test(f) && Date.now() - fs.statSync(full).mtimeMs > 3600e3) fs.rmSync(full); } catch {}
+    try { if (/^photo-\d+\.[a-z]+$/.test(f) && Date.now() - fs.statSync(full).mtimeMs > 3600e3) fs.rmSync(full); } catch {}
   }
-  const file = path.join(PHOTO_DIR, `photo-${Date.now()}.jpg`);
-  fs.copyFileSync(src, file);
+  // the original goes out as it is when messages can show it and it is a sensible size; anything else as a jpeg of it
+  const asIs = /\.(jpe?g|png|heic|gif)$/i.test(src) && fs.statSync(src).size < 15e6;
+  const file = path.join(PHOTO_DIR, `photo-${Date.now()}${asIs ? path.extname(src).toLowerCase() : '.jpg'}`);
+  try { if (asIs) fs.copyFileSync(src, file); else fs.writeFileSync(file, albumJpeg(src, 4096, 90)); }
+  catch (e) { fs.rmSync(file, { force: true }); return `error: that photo could not be read from the album's folder (${String(e.message).split('\n')[0]}). try another one.`; }
   execFileSync(FROG_MESSENGER, [chat, '--file', file], { encoding: 'utf8', timeout: 60000 });
   sent.add(key);
   return `sent the album photo "${pick.title}" to the chat. it is there now, above your reply: say in a few words what it is, don't describe it at length.`;
@@ -1124,24 +1137,26 @@ const ALBUM_EXT = /\.(jpe?g|png|heic|heif|tiff?|gif|webp|bmp|pdf)$/i;
 async function indexAlbum(client, chat, cfg, { redo = false } = {}) {
   const album = cfg.chats[chat]?.album;
   if (!album?.path) { console.error(`no album for "${chat}" in ${CONFIG}: give the chat "album": { "name": "...", "path": "/folder" }`); process.exit(1); }
-  const dir = albumDir(chat), root = album.path;
-  for (const d of ['img', 'thumb']) fs.mkdirSync(path.join(dir, d), { recursive: true, mode: 0o700 });
+  const dir = albumDir(chat), roots = albumRoots(album);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const walk = (d) => fs.readdirSync(d).flatMap((n) => { if (n.startsWith('.')) return []; const f = path.join(d, n); let st; try { st = fs.statSync(f); } catch { return []; } return st.isDirectory() ? walk(f) : [f]; });   // statSync: a linked folder counts too
-  const all = walk(root).sort((a, b) => a.localeCompare(b, 'en', { numeric: true })), files = all.filter((f) => ALBUM_EXT.test(f));
-  const skipped = all.filter((f) => !ALBUM_EXT.test(f));
-  const old = redo ? [] : albumIndex(chat).photos, photos = [];
+  const all = roots.flatMap((r, root) => walk(r).sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).map((f) => ({ f, root })));
+  const files = all.filter((x) => ALBUM_EXT.test(x.f)), skipped = all.filter((x) => !ALBUM_EXT.test(x.f));
+  const old = redo ? [] : albumRead(chat).photos, photos = [];
   let next = Math.max(0, ...old.map((p) => Number(String(p.id).slice(1)) || 0)) + 1;
   const todo = [];
-  for (const f of files) {
-    const rel = path.relative(root, f), st = fs.statSync(f);
-    const had = old.find((p) => p.file === rel && p.size === st.size && p.mtime === Math.round(st.mtimeMs));
-    if (had && fs.existsSync(path.join(dir, 'img', `${had.id}.jpg`))) { photos.push(had); continue; }
+  for (const { f, root } of files) {
+    const rel = path.relative(roots[root], f), st = fs.statSync(f);
+    const had = old.find((p) => (p.root || 0) === root && p.file === rel && p.size === st.size && p.mtime === Math.round(st.mtimeMs));
+    if (had) { photos.push(had); continue; }
     const parts = rel.split(path.sep), base = parts.pop().replace(/\.[^.]+$/, '');
-    todo.push({ id: `a${next++}`, file: rel, src: f, size: st.size, mtime: Math.round(st.mtimeMs), title: [...parts, base].join(' / ') });
+    todo.push({ id: `a${next++}`, root, file: rel, src: f, size: st.size, mtime: Math.round(st.mtimeMs), title: [...parts, base].join(' / ') });
   }
-  const save = () => { const f = path.join(dir, 'index.json'); fs.writeFileSync(f + '.tmp', JSON.stringify({ name: album.name, path: root, indexed: new Date().toISOString(), photos: [...photos].sort((a, b) => a.file.localeCompare(b.file, 'en', { numeric: true })) }, null, 2), { mode: 0o600 }); fs.renameSync(f + '.tmp', f); };
-  console.log(`${files.length} photos in ${root}: ${photos.length} already indexed, ${todo.length} to do${skipped.length ? `, ${skipped.length} other files left out` : ''}`);
-  const DESCRIBE = { type: 'object', additionalProperties: false, required: ['description', 'people', 'place', 'date', 'era', 'tags'], properties: {
+  const save = () => { const f = path.join(dir, 'index.json'); fs.writeFileSync(f + '.tmp', JSON.stringify({ name: album.name, path: roots, indexed: new Date().toISOString(), photos: [...photos].sort((a, b) => (a.root || 0) - (b.root || 0) || a.file.localeCompare(b.file, 'en', { numeric: true })) }, null, 2), { mode: 0o600 }); fs.renameSync(f + '.tmp', f); };
+  console.log(`${files.length} photos in ${roots.join(' and ')}: ${photos.length} already indexed, ${todo.length} to do${skipped.length ? `, ${skipped.length} other files left out` : ''}`);
+  const DESCRIBE = { type: 'object', additionalProperties: false, required: ['usable', 'private', 'description', 'people', 'place', 'date', 'era', 'tags'], properties: {
+    usable: { type: 'boolean', description: 'false only when there is nothing worth finding again: the picture is blurred beyond telling what it shows, almost black or blank, tape static or a no-signal screen, or shows only a floor, wall or lens cap. Also false when it shows nothing anyone would look for: only fabric or a person\'s back filling the frame, the ground, a fence, a ceiling, the camera pointed at nothing. An ordinary old, grainy or imperfect picture of people or a place is usable.' },
+    private: { type: 'boolean', description: 'true when anyone in the picture is undressed or partly undressed: in the bath or shower, naked, in underwear or a nappy only, being changed, on the toilet, breastfeeding. Such a picture is kept out of the album.' },
     description: { type: 'string', description: 'One or two plain sentences on what is in the picture: who (by the names in the caption only), doing what, where, and anything distinctive. At most 240 characters.' },
     people: { type: 'array', items: { type: 'string' }, description: 'The people named in the caption, each as the caption names them ("Sam", "Grandma", "Uncle Joe", "Mom\'s Grandma"). Empty if the caption names nobody. Never a name the caption does not give.' },
     place: { type: 'string', description: 'The place, if the caption gives one or it is unmistakable in the picture (a sign, a landmark). Otherwise an empty string.' },
@@ -1150,35 +1165,30 @@ async function indexAlbum(client, chat, cfg, { redo = false } = {}) {
     tags: { type: 'array', items: { type: 'string' }, description: '15 to 25 lowercase search tags, one or two words each: setting (beach, kitchen, living room, backyard), indoor or outdoor, season, occasion (christmas, birthday, graduation, vacation), activity, notable objects, clothing, animals, vehicles, colours that stand out, how many people (one person, two people, group), ages (baby, toddler, child, teenager, adult, elderly), the kind of photo (portrait, snapshot, school portrait, black and white, scan of several prints), mood. Tags for what someone would type to find this photo again.' } } };
   const failed = [];
   const one = async (t) => {
-    const img = path.join(dir, 'img', `${t.id}.jpg`), thumb = path.join(dir, 'thumb', `${t.id}.jpg`);
-    execFileSync('/usr/bin/sips', ['-s', 'format', 'jpeg', '-s', 'formatOptions', '88', '-Z', '2048', t.src, '--out', img], { stdio: 'ignore', timeout: 120000 });
-    execFileSync('/usr/bin/sips', ['-s', 'format', 'jpeg', '-s', 'formatOptions', '80', '-Z', '1024', img, '--out', thumb], { stdio: 'ignore', timeout: 60000 });
+    const look = albumJpeg(t.src, 1024).toString('base64');
     const res = await client.messages.create({ model: cfg.model, max_tokens: 4000, output_config: { format: { type: 'json_schema', schema: DESCRIBE } },
-      system: `You are cataloguing a family's own photo album, "${album.name}", so they can search it later. Each photo comes with the caption the family gave its file. The caption is the only source for who is in the picture: never identify anyone from their face, and never add a name the caption does not give. Describe and tag what is actually visible.`,
-      messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: fs.readFileSync(thumb).toString('base64') } }, { type: 'text', text: `Caption (from the file's name and folder): "${t.title}"` }] }] });
+      system: `You are cataloguing a family's own photo album, "${album.name}", so they can search it later. Each photo comes with the caption the family gave its file. The caption is the only source for who is in the picture: never identify anyone from their face, and never add a name the caption does not give. Describe and tag what is actually visible. A caption that ends in "home video" and a time (0h12m34s) is a still taken from a family video tape at that point: the tape's name gives the months it covers, and a date stamp on the picture gives the exact day.`,
+      messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: look } }, { type: 'text', text: `Caption (from the file's name and folder): "${t.title}"` }] }] });
     if (res.stop_reason !== 'end_turn') throw new Error(`stopped early (${res.stop_reason})`);
     const d = JSON.parse(res.content.filter((b) => b.type === 'text').pop()?.text ?? 'null');
     if (!d || typeof d.description !== 'string') throw new Error('no description came back');
     const list = (x, n, len) => (Array.isArray(x) ? x : []).map((v) => String(v).replace(/\s+/g, ' ').trim().slice(0, len)).filter(Boolean).slice(0, n);
     const line = (x, len) => String(x ?? '').replace(/\s+/g, ' ').trim().slice(0, len);
-    return { id: t.id, file: t.file, title: t.title, size: t.size, mtime: t.mtime, description: line(d.description, 300), people: list(d.people, 12, 40), place: line(d.place, 80), date: line(d.date, 40), era: line(d.era, 20), tags: [...new Set(list(d.tags, 30, 30).map((x) => x.toLowerCase()))] };
+    return { id: t.id, ...(t.root ? { root: t.root } : {}), ...(d.usable === false || d.private === true ? { skip: d.private === true ? 'private' : true } : {}), file: t.file, title: t.title, size: t.size, mtime: t.mtime, description: line(d.description, 300), people: list(d.people, 12, 40), place: line(d.place, 80), date: line(d.date, 40), era: line(d.era, 20), tags: [...new Set(list(d.tags, 30, 30).map((x) => x.toLowerCase()))] };
   };
   let done = 0;
   const queue = [...todo];
-  await Promise.all(Array.from({ length: 4 }, async () => {
+  await Promise.all(Array.from({ length: 6 }, async () => {
     for (let t; (t = queue.shift());) {
       for (let attempt = 1; ; attempt++) {
-        try { const p = await one(t); photos.push(p); console.log(`[${++done}/${todo.length}] ${p.title}: ${p.tags.slice(0, 8).join(', ')}`); break; }
+        try { const p = await one(t); photos.push(p); console.log(`[${++done}/${todo.length}] ${p.skip === 'private' ? 'PRIVATE ' : p.skip ? 'UNUSABLE ' : ''}${p.title}: ${p.tags.slice(0, 8).join(', ')}`); break; }
         catch (e) { if (attempt >= 2) { failed.push(`${t.file}: ${String(e.message).split('\n')[0]}`); console.log(`[${++done}/${todo.length}] FAILED ${t.file}: ${String(e.message).split('\n')[0]}`); break; } }
       }
       if (done % 8 === 0) save();
     }
   }));
-  // copies of photos that are no longer in the folder go too
-  const keep = new Set(photos.map((p) => `${p.id}.jpg`));
-  for (const d of ['img', 'thumb']) for (const f of fs.readdirSync(path.join(dir, d))) if (!keep.has(f)) fs.rmSync(path.join(dir, d, f), { force: true });
   save();
-  console.log(`\nindexed ${photos.length} photos into ${path.join(dir, 'index.json')}${failed.length ? `\n${failed.length} failed:\n${failed.join('\n')}` : ''}${skipped.length ? `\nleft out (not a photo format it reads): ${skipped.map((f) => path.relative(root, f)).join(', ')}` : ''}`);
+  console.log(`\nindexed ${photos.filter((p) => !p.skip).length} photos${photos.some((p) => p.skip) ? ` (and ${photos.filter((p) => p.skip).length} set aside as unusable)` : ''} into ${path.join(dir, 'index.json')}${failed.length ? `\n${failed.length} failed:\n${failed.join('\n')}` : ''}${skipped.length ? `\nleft out (not a photo format it reads): ${skipped.map((x) => path.relative(roots[x.root], x.f)).join(', ')}` : ''}`);
 }
 
 const [cmd, ...rest] = process.argv.slice(2);

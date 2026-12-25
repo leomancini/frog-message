@@ -64,9 +64,13 @@ in the same chats (the ones with a `"title"`), the bot can edit one of its own m
 
 ### a chat's own photo album
 
-one chat can be given a folder of its own photos (for example a google drive folder synced to this mac), and only the bot in that chat can search it and send from it. add `"album": { "name": "old family photos", "path": "/path/to/the/folder" }` to that chat's entry, then run `frog-messenger responder album <chat>` once. it copies each photo as a jpeg into `~/.config/frog-messenger/albums/<chat>/` and has the model describe and tag it (people named in the file's name, place, date, decade, 15 to 25 tags) into `index.json` there. each photo is sent to the claude api once for that; afterwards a search is a lookup in that file, with no request and nothing read from the folder. run the command again after adding photos: it only does the new ones (`--redo` does all of them again). `frog-messenger responder album <chat> <words>` shows what a search finds.
+one chat can be given a folder of its own photos (for example a google drive folder synced to this mac), and only the bot in that chat can search it and send from it. add `"album": { "name": "old family photos", "path": "/path/to/the/folder" }` to that chat's entry (`path` may be a list of folders), then run `frog-messenger responder album <chat>` once. it has the model describe and tag each photo (people named in the file's name, place, date, decade, 15 to 25 tags) into `~/.config/frog-messenger/albums/<chat>/index.json`. each photo is sent to the claude api once for that.
 
-people are named only from the file names: the model is told never to identify anyone from a face. it reads jpeg, png, heic, tiff, gif, webp and the first page of a pdf; other files are left out.
+only the index is kept on this mac. a search is a lookup in it, with no request; the photos themselves are read from the folder when the bot is shown the best matches or sends one, so the folder has to be reachable then. nothing in the folder is ever changed or deleted. run the command again after adding photos: it only does the new ones (`--redo` does all of them again). `frog-messenger responder album <chat> <words>` shows what a search finds.
+
+people are named only from the file names: the model is told never to identify anyone from a face. a picture it finds unusable (blurred, blank, nothing in it) or private (anyone undressed) is set aside and never searched or sent. it reads jpeg, png, heic, tiff, gif, webp and the first page of a pdf; other files are left out.
+
+home videos can be in the album as stills. `responder/video-frames.py <folder of videos> <folder for the frames>` (needs ffmpeg) reads each video once and writes one jpeg for each scene, and about one a minute inside a long scene, named for the video and the time in it. it keeps only good frames: the sharpest, calmest moment of a scene, never one that is dark, blank, static, blurred or mid-pan. the videos are only read. add the frames folder to the album's `path` and index it like any other.
 
 ### memory and reminders
 
