@@ -58,6 +58,10 @@ on every request it is told who is in the chat, by name only: members with a nam
 
 it also sees reactions other people put on messages: they appear in the transcript it reads, and a reaction on one of the bot's own messages counts as addressing it. it is told that almost all of them need nothing back, and to answer only when the reaction asks for it (a question mark, a thumbs down). `frog-messenger responder try <chat> reaction:<kind>` shows what it would do. `frog-messenger --read --json` reports, for a reaction, `reaction_kind`, `reaction_removed`, `reaction_to_id`, `reaction_to` and `reaction_to_me`.
 
+### reacting without being asked
+
+in a chat with `"react": true` (and a `"title"`), the bot can put a reaction on a message that was not for it, when it is not going to answer: something funny, kind or good news, the way a friend in the chat would. this works in a chat where it only speaks when named. the choice is one tiny request to `judge_model` (a reaction or nothing, no photos), and it is only made for a message near the bot: a reply to it, or within `react_window_minutes` (10) of it last speaking. `"react": "all"` drops that and considers every message, which costs a request each time new messages arrive. it puts at most `max_reactions_per_hour` (6) of these per chat. people in the chat can ask it to stop or start again (`set_reactions`), and that is kept with the thread. `responder try <chat> <text>` shows whether it would react.
+
 ### edits
 
 in the same chats (the ones with a `"title"`), the bot can edit one of its own messages for 15 minutes after sending it, which is as long as messages allows: ask it to change or reformat something it just sent and it rewrites that message in place instead of sending another. people see it marked as edited. it can never edit anyone else's message, delete, or unsend. `"edits": false` in the config turns this off.
