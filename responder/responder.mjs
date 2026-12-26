@@ -1017,8 +1017,11 @@ async function pickReaction(client, chatCfg, cfg, recent, candidates) {
     ].join(' '),
     messages: [{ role: 'user', content: transcript(recent.slice(-cfg.judge_context), candidates, chatCfg) }],
   });
-  const m = /^\s*\[?(\d+)\]?\s+(\S+)/.exec(res.content.find((b) => b.type === 'text')?.text ?? '');
-  return m && candidates.some((c) => c.id === Number(m[1])) ? { message_id: Number(m[1]), reaction: m[2] } : null;
+  // "NONE", or a message number and a reaction. it sometimes adds words, so the reaction is the first word that is one
+  const said = res.content.find((b) => b.type === 'text')?.text ?? '';
+  const id = Number(/^\s*\[?(\d+)\]?\s/.exec(said)?.[1]);
+  const reaction = said.replace(/^\s*\[?\d+\]?/, '').split(/\s+/).map((w) => w.replace(/[.,:;!"']+$/, '')).find((w) => REACTIONS.includes(w) || (EMOJI.test(w) && [...new Intl.Segmenter().segment(w)].length === 1));
+  return reaction && candidates.some((c) => c.id === id) ? { message_id: id, reaction } : null;
 }
 async function maybeReact(client, chat, chatCfg, cfg, st, state, fresh) {
   if (!chatCfg.react || fs.existsSync(OFF)) return;
